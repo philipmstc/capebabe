@@ -35,6 +35,36 @@ public interface Storage {
     /** Sets the account's password, creating the account if needed. */
     void setPasswordHash(String accountName, String hash) throws Exception;
 
+    /** Remembers a login token ({@link LoginTokens#hash} of it) for the account until {@code expiresAt} (millis). */
+    default void saveLoginToken(String accountName, String tokenHash, long expiresAt) throws Exception {}
+
+    /**
+     * The account a remembered token belongs to, or null if it's unknown or has run out by {@code now}; a token that's
+     * used lasts until {@code newExpiresAt} from then on.
+     */
+    default String loginTokenAccount(String tokenHash, long now, long newExpiresAt) throws Exception {
+        return null;
+    }
+
+    /** The token stops working (Log Out). */
+    default void forgetLoginToken(String accountName, String tokenHash) throws Exception {}
+
+    /** Records the account's total level in this world, for other worlds' xp bonus. */
+    default void saveWorldTotal(String accountName, String worldName, int totalLevel) throws Exception {}
+
+    /** The account's total levels in every other world (as last saved). */
+    default long otherWorldsTotal(String accountName, String worldName) throws Exception {
+        return 0;
+    }
+
+    /** How many times each node's been used (only those used at all). */
+    default java.util.Map<Integer, Long> loadNodeUses() throws Exception {
+        return java.util.Map.of();
+    }
+
+    /** Saves these nodes' counts. */
+    default void saveNodeUses(java.util.Map<Integer, Long> uses) throws Exception {}
+
     /** What the church's {@link Oracle} knew last time, or null. */
     default Oracle.Saved loadOracle() throws Exception {
         return null;

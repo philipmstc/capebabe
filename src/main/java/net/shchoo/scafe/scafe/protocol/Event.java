@@ -69,7 +69,12 @@ public sealed interface Event {
     }
 
     /** A node's live state; nodes not mentioned are full, respawned and unused. */
-    record NodeStatus(int nodeId, int charges, boolean depleted, int users) {}
+    /** {@code uses}: how many times it's been used, all told (saved): how popular it is, for "most used" waypoints. */
+    record NodeStatus(int nodeId, int charges, boolean depleted, int users, long uses) {
+        public NodeStatus(int nodeId, int charges, boolean depleted, int users) {
+            this(nodeId, charges, depleted, users, 0);
+        }
+    }
 
     record Welcome(String worldName, long tick, List<ContentBatch> content, CharacterSnapshot you,
                    List<EntityInfo> others, List<NodeStatus> nodes) implements Event {}
@@ -135,6 +140,8 @@ public sealed interface Event {
     record AutoInvestigateChanged(boolean on) implements Event {}
     /** Your name and password are fine; next send EnterWorld (with the world's password if it needs one). */
     record LoginAccepted(boolean worldPasswordNeeded, boolean newAccount) implements Event {}
+    /** Keep this to log in next time without the password ({@code Intent.Login.token}); sent once you're in, if you asked. */
+    record Remembered(String token) implements Event {}
     record LoginRefused(String reason) implements Event {}
 
     /**

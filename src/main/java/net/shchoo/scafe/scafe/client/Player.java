@@ -118,6 +118,8 @@ public class Player {
     /** This login made the account (its first time on that server): offer the tutorial. */
     public boolean newAccount;
     public String loginRefused;
+    /** A token the server gave to log in with next time (Login with remember), or null. */
+    public String rememberedToken;
     private boolean inWorld;
     public ActionView currentAction;
     /** Other players and monsters you can see, by id (monsters have negative ids). */
@@ -163,11 +165,18 @@ public class Player {
     }
 
     /** The closest node (in steps, diagonals counting one) that makes {@code recipe}, or null if none is known. */
+    /** The node your action's on (crafting or gathering there), or null. */
+    public Node usingNode() {
+        return currentAction == null || currentAction.nodeId() < 0 ? null : content.node(currentAction.nodeId());
+    }
+
+    /** The nearest node making {@code recipe} that isn't empty, and isn't the one you're using (you're already there). */
     public Node nearestNode(Recipe recipe) {
         Node nearest = null;
         int best = Integer.MAX_VALUE;
+        Node using = usingNode();
         for (Node node : content.nodes()) {
-            if (!node.recipe.equals(recipe) || status(node).depleted()) {
+            if (!node.recipe.equals(recipe) || status(node).depleted() || node.equals(using)) {
                 continue;
             }
             int distance = stepsTo(node.position);
@@ -211,6 +220,8 @@ public class Player {
             newAccount |= accepted.newAccount();
         } else if (event instanceof Event.LoginRefused refused) {
             loginRefused = refused.reason();
+        } else if (event instanceof Event.Remembered remembered) {
+            rememberedToken = remembered.token();
         } else if (event instanceof Event.ContentAdded added) {
             content.apply(added.batch());
         } else if (event instanceof Event.EntityEntered entered) {
@@ -682,7 +693,7 @@ public class Player {
 
     /** How many one craft of {@code recipe} makes at your level ({@link Tiers}): 1, 2 or 3. */
     public int madePerCraft(Recipe recipe) {
-        return Tiers.yield(recipe.skill.type, Tiers.of(recipe), getLevel(recipe.skill));
+        return Tiers.yield(recipe.skill.type, Tiers.of(recipe), getLevel(recipe.skill), getPrestige(recipe.skill));
     }
 
     /**
@@ -815,8 +826,31 @@ public class Player {
         onDisplaySettingsChanged.run();
     }
 
+    /** Up to 100, and 5 more for each prestige of it ({@link Levels#maxLevel}). */
     public int getLevel(Skill skill) {
-        return Levels.levelFor(getExperience(skill));
+        return Levels.levelFor(skill, getExperience(skill), getPrestige(skill));
+    }
+
+    /** A skill's top level: where it can be prestiged. */
+    /** Whether {@code level} is reachable in {@code skill} as you are: within its top level, with a prestige if it needs one. */
+    public boolean reachable(Skill skill, int level, boolean needsPrestige) {
+        return level >= 0 && level <= maxLevel(skill) && (!needsPrestige || getPrestige(skill) >= 1);
+    }
+
+    /** The tiers worth showing: those whose unlock you could reach (T5 after a prestige, T6 once the top level's 120). */
+    public java.util.List<Recipe> visibleTiers(Skill skill) {
+        java.util.List<Recipe> recipes = skill.productLines.isEmpty() ? java.util.List.of() : skill.productLines.get(0).recipes;
+        java.util.List<Recipe> out = new java.util.ArrayList<>();
+        for (int t = 0; t < recipes.size(); t++) {
+            if (Tiers.prestigeMet(t, getPrestige(skill)) && recipes.get(t).levelNeeded <= maxLevel(skill)) {
+                out.add(recipes.get(t));
+            }
+        }
+        return out;
+    }
+
+    public int maxLevel(Skill skill) {
+        return Levels.maxLevel(getPrestige(skill));
     }
 
     public Long getExperience(Skill skill) {
@@ -828,7 +862,7 @@ public class Player {
     }
 
     public boolean isLockedFor(Node node) {
-        return !node.recipe.levelMet(getLevel(node.skill()));
+        return !node.recipe.unlocked(getLevel(node.skill()), getPrestige(node.skill()));
     }
 
     /** Live state of a node (charges, empty, users); defaults to full and unused. */
@@ -849,9 +883,9 @@ public class Player {
         return content.skills.stream().filter(s -> s.type == SkillType.COMBAT).mapToInt(this::getLevel).max().orElse(1);
     }
 
-    /** Every skill's level, plus 99 for each prestige (the levels it took): it never goes down. */
+    /** Every skill's level, plus the levels each prestige took (99, then 104...): it never goes down. */
     public int totalLevel() {
-        return content.skills.stream().mapToInt(s -> getLevel(s) + getPrestige(s) * (Levels.MAX_LEVEL - 1)).sum();
+        return content.skills.stream().mapToInt(s -> getLevel(s) + Levels.levelsKeptByPrestiges(getPrestige(s))).sum();
     }
 
     /** All the xp you've ever gained, banked prestiges included. */

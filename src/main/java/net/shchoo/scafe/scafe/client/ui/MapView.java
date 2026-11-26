@@ -234,10 +234,13 @@ public class MapView extends Widget {
      * What's either side of a node of this tier (Contrast tiers), and of an item's symbol in the inventory and a
      * skill's tier table: 1 ". ", 2 "..", 3 ":.", 4 "::".
      */
+    /** Either side of a tier's symbol: 1 ". ", 2 "..", 3 ":.", 4 "::", then the prestige tiers' three dots, 5 "⋮:", 6 "⋮⋮". */
     static String tierMarks(int tier) {
-        char left = tier > 2 ? ':' : tier > 0 ? '.' : ' ';
-        char right = tier > 3 ? ':' : tier > 1 ? '.' : ' ';
-        return "" + left + right;
+        return "" + dots((tier + 1) / 2) + dots(tier / 2);
+    }
+
+    private static char dots(int n) {
+        return n >= 3 ? '\u22EE' : n == 2 ? ':' : n == 1 ? '.' : ' ';
     }
 
     public static void drawTile(Player player, Board board, Screen screen, int worldX, int worldY, boolean highlighted) {

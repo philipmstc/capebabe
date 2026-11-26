@@ -77,7 +77,8 @@ class NetworkTest {
                 new Intent.Join("alice"), new Intent.Login(Intent.PROTOCOL_VERSION, "alice", "s3cret!"),
                 new Intent.EnterWorld("open sesame"), new Intent.SetAutoInvestigate(true), new Intent.Heal(), new Intent.Pray(4, 5), new Intent.Tithe(3, 100), new Intent.Trade(3, 2), new Intent.ShareSkill(4), new Intent.Leave(), new Intent.Move(1, -1),
                 new Intent.WalkTo(new Position(-4, 7)), new Intent.Perform(), new Intent.AddGoal(), new Intent.SetGoal(2, 50), new Intent.Equip(EquipSlot.ARMOR, 7), new Intent.Unequip(EquipSlot.WEAPON), new Intent.Deposit(5, 40), new Intent.Prestige(3), new Intent.Fight(-3), new Intent.Withdraw(5, 3), new Intent.Discard(5, 2), new Intent.SharePosition(), new Intent.Attack(), new Intent.SetColor(3), new Intent.SetRunning(true),
-                new Intent.Admin("3", List.of("1", "5", "10")));
+                new Intent.Admin("3", List.of("1", "5", "10")),
+                new Intent.Login(Intent.PROTOCOL_VERSION, "alice", "", "tok", true), new Intent.Forget("tok"));
         for (Intent intent : intents) {
             assertEquals(intent, Wire.decodeIntent(Wire.encode(intent)));
         }
@@ -106,7 +107,7 @@ class NetworkTest {
                 new Event.HpChanged(4, 10),
                 new Event.EntityMoved(8, new Position(1, 0), Direction.RIGHT), new Event.StepsCleared(new Position(0, 0), Direction.DOWN),
                 new Event.ColorChanged(2), new Event.RunningChanged(true),
-                new Event.LoginAccepted(true, false), new Event.LoginRefused("Wrong world password."),
+                new Event.LoginAccepted(true, false), new Event.LoginRefused("Wrong world password."), new Event.Remembered("tok"),
                 new Event.AutoInvestigateChanged(true), new Event.BlessingChanged(4, 87, 2), new Event.OracleSaid(true, -4321, 2), new Event.MerchantCalls(), new Event.CapacityBonus(2));
         for (Event event : events) {
             assertEquals(event, Wire.decodeEvent(Wire.encode(event)));
@@ -268,6 +269,43 @@ class NetworkTest {
         owner.login("phili", "the-real-one");
         owner.enterWorld("open sesame");
         tickUntil(server, owner::inWorld, owner);
+    }
+
+    @Test
+    void aRememberedLoginNeedsNoPasswordUntilLogOutForgetsIt() throws Exception {
+        GameServer server = passwordedServer();
+        Player alice = connect();
+        alice.send(new Intent.Login(Intent.PROTOCOL_VERSION, "alice", "hunter22", null, true));
+        tickUntil(server, () -> alice.loginAccepted != null, alice);
+        alice.enterWorld("open sesame");
+        tickUntil(server, () -> alice.inWorld() && alice.rememberedToken != null, alice);
+        String token = alice.rememberedToken;
+        alice.send(new Intent.Leave());
+        tickUntil(server, () -> server.onlineCount() == 0, alice);
+
+        Player phone = connect();
+        phone.send(new Intent.Login(Intent.PROTOCOL_VERSION, "alice", "", token, false));
+        tickUntil(server, () -> phone.loginAccepted != null, phone);
+        assertFalse(phone.loginAccepted.newAccount());
+        assertTrue(phone.loginAccepted.worldPasswordNeeded(), "the token is the account's password, not the world's");
+        phone.enterWorld("open sesame");
+        tickUntil(server, phone::inWorld, phone);
+        assertNull(phone.rememberedToken, "not asked to remember: no second token");
+
+        Player stranger = connect();
+        stranger.send(new Intent.Login(Intent.PROTOCOL_VERSION, "bob", "", token, false));
+        tickUntil(server, () -> stranger.loginRefused != null, stranger);
+        assertTrue(stranger.loginRefused.contains("log in with your password"), "only good for its own account");
+
+        phone.send(new Intent.Forget(token));
+        phone.send(new Intent.Leave());
+        tickUntil(server, () -> server.onlineCount() == 0, phone);
+        Player later = connect();
+        later.send(new Intent.Login(Intent.PROTOCOL_VERSION, "alice", "", token, false));
+        tickUntil(server, () -> later.loginRefused != null, later);
+        assertTrue(later.loginRefused.contains("run out"), "Log Out forgot it");
+        later.login("alice", "hunter22");
+        tickUntil(server, () -> later.loginAccepted != null, later);
     }
 
     @Test

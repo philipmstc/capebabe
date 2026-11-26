@@ -3,7 +3,9 @@ package net.shchoo.scafe.scafe.server;
 import net.shchoo.scafe.scafe.generation.WorldGenerator;
 import net.shchoo.scafe.scafe.model.View;
 import net.shchoo.scafe.scafe.model.Stations;
+import net.shchoo.scafe.scafe.model.Biomes;
 import net.shchoo.scafe.scafe.model.Building;
+import net.shchoo.scafe.scafe.model.Merchants;
 import net.shchoo.scafe.scafe.model.Product;
 import net.shchoo.scafe.scafe.model.Recipe;
 import net.shchoo.scafe.scafe.model.ContentBatch;
@@ -43,6 +45,8 @@ public class GameServer {
         private String loggedInAs;
         /** For a new account (or one without a password yet): the password to save once EnterWorld passes. */
         private String pendingPasswordHash;
+        /** Login asked to be remembered: a token goes back once EnterWorld passes ({@link LoginTokens}). */
+        private boolean remember;
 
         Session(boolean admin, boolean remote, String address) {
             this.admin = admin;
@@ -80,6 +84,8 @@ public class GameServer {
 
     /** Every 50 ticks = 30s. */
     public static final int AUTOSAVE_TICKS = 50;
+    /** How often (ticks) towns get a starter monster for anyone near with none ({@link Discovery#keepStartersNearTowns}). */
+    public static final int STARTER_CHECK_TICKS = 10;
     /** You hear about characters and monsters within this many tiles (either axis). The map shows 5 x 3 each way. */
     public static final int VIEW_RANGE = 16;
     /** Longest chat line (characters); longer ones are cut. */
@@ -102,6 +108,11 @@ public class GameServer {
     /** Friends who aren't in the world, as last seen (so the store's asked once). */
     private final Map<String, Event.FriendInfo> loggedOutFriends = new HashMap<>();
     private final NodeStates nodes = new NodeStates(this::broadcast);
+
+    /** Nodes' live state and use counts. */
+    NodeStates nodes() {
+        return nodes;
+    }
     private Discovery discovery = new Discovery(new Random());
     private final Monsters monsters = new Monsters(this::passable);
     private final Combat combat = new Combat(this);
@@ -117,6 +128,8 @@ public class GameServer {
     private final Map<String, Deque<Long>> failedLogins = new HashMap<>();
     /** Passwords when nothing is saved (store == null). */
     private final Map<String, String> unsavedPasswords = new HashMap<>();
+    /** With no storage: remembered tokens' hashes -> account name, and when each runs out. */
+    private final Map<String, Map.Entry<String, Long>> unsavedTokens = new HashMap<>();
 
     public GameServer(World world) {
         this(world, null);
@@ -133,6 +146,14 @@ public class GameServer {
             e.printStackTrace();
         }
         oracle = new Oracle(saved);
+        nodes.setNodeLookup(id -> this.world.content.node(id));
+        try {
+            if (store != null) {
+                nodes.loadUses(store.loadNodeUses());
+            }
+        } catch (Exception e) {
+            e.printStackTrace();   // counts start over
+        }
     }
 
     private final Oracle oracle;
@@ -144,7 +165,7 @@ public class GameServer {
 
     /** Tells {@code character} the oracle's guess (the church window shows it). */
     private void tellOracle(GameCharacter character) {
-        Oracle.Prophecy said = oracle.prophecy(world.content.craftingSkills().size());
+        Oracle.Prophecy said = oracle.prophecy(Discovery.skillBackoffCount(world.content));
         character.emit(new Event.OracleSaid(said.known(), said.minutes(), said.fold()));
     }
 
@@ -231,6 +252,14 @@ public class GameServer {
             if (world.content.buildings().stream().noneMatch(b -> b.kind() == kind)) {
                 applyContent(WorldGenerator.newBuilding(world, kind));
             }
+        }
+    }
+
+    /** Gives every product line the prestige tiers if it hasn't got them (worlds made before those). */
+    public void ensureTiers() {
+        ContentBatch batch = WorldGenerator.extendTiers(world);
+        if (!batch.recipes().isEmpty()) {
+            applyContent(batch);
         }
     }
 
@@ -382,8 +411,12 @@ public class GameServer {
             }
             town = Stations.isTown(world.content, found);
         }
+        // a town's a biome for monsters (Biomes): a new one starts over with easy ones
+        String biome = town && Biomes.ofTown(world, found) == Biomes.count(world) - 1
+                && Biomes.ofTowns(world).stream().filter(b -> b == Biomes.count(world) - 1).count() == 1
+                ? " A new biome: its monsters start over, easy ones first." : "";
         String what = town ? "a new town, with a train station: " : "a train station ahead: ";
-        character.say(Event.MessageKind.NOTICE, "You spot " + what + name + " (" + at.x() + ", " + at.y() + ")!");
+        character.say(Event.MessageKind.NOTICE, "You spot " + what + name + " (" + at.x() + ", " + at.y() + ")!" + biome);
         tellOthers(character, Event.MessageKind.NOTICE, character.name + " found " + (town ? "a new town, with a train station: "
                 : "a new train station: ") + name + " (" + at.x() + ", " + at.y() + ").");
     }
@@ -701,6 +734,9 @@ public class GameServer {
                 character.emit(new Event.StatsChanged(character.statsByName()));
             }
         }
+        if (tick % STARTER_CHECK_TICKS == 0) {
+            discovery.keepStartersNearTowns(this);
+        }
         boolean autosave = tick % AUTOSAVE_TICKS == 0;
         for (GameCharacter character : online.values()) {
             if (autosave || character.saveSoon) {
@@ -715,6 +751,11 @@ public class GameServer {
     private void saveOracle() {
         if (store == null) {
             return;
+        }
+        try {
+            store.saveNodeUses(nodes.drainUses());
+        } catch (Exception e) {
+            e.printStackTrace();
         }
         try {
             store.saveOracle(oracle.saved());
@@ -747,6 +788,9 @@ public class GameServer {
         }
         try {
             store.saveCharacter(character);
+            // the xp bonus counts every world: this one's total for the others, theirs for this one
+            store.saveWorldTotal(character.name, world.name, character.totalLevel());
+            character.otherWorldsTotal = store.otherWorldsTotal(character.name, world.name);
             if (character.saveFailing) {
                 character.saveFailing = false;
                 character.say(Event.MessageKind.NOTICE, "Your character is saving again.");
@@ -791,6 +835,10 @@ public class GameServer {
         }
         if (intent instanceof Intent.Leave) {
             leave(session);
+            return;
+        }
+        if (intent instanceof Intent.Forget forget) {
+            forgetToken(session, forget.token());
             return;
         }
         GameCharacter character = session.character;
@@ -875,6 +923,13 @@ public class GameServer {
             } else {
                 character.trade(world.content.product(trade.productId()), trade.count());
             }
+        } else if (intent instanceof Intent.Swap swap) {
+            Building building = world.content.solidBuildingAt(character.ahead());
+            if (building == null || building.kind() != Building.Kind.MERCHANT) {
+                character.say("You need to be at the Merch Ant.");
+            } else {
+                character.swap(Merchants.offer(world.content, world.name, building), world.content.product(swap.productId()), swap.count());
+            }
         } else if (intent instanceof Intent.WalkTo walkTo) {
             character.walkTo(walkTo.target());
         } else if (intent instanceof Intent.Perform) {
@@ -894,12 +949,8 @@ public class GameServer {
             } else if (building != null && building.kind() == Building.Kind.GYM) {
                 combat.train(character, tick);
             } else if (building != null && building.kind() == Building.Kind.MERCHANT) {
-                if (character.metMerchant) {
-                    // the client opened its trading window already; just stop what you were doing
-                    character.stopAction(null);
-                } else {
-                    character.say("The ant waves its antennae: not open for business yet.");
-                }
+                // the client opened its window already (swapping's for anyone; prestige trades once it knows you)
+                character.stopAction(null);
             } else {
                 character.performOrStop(nodeAhead(character), tick);
             }
@@ -987,7 +1038,27 @@ public class GameServer {
             refuse(session, "Names are 1-20 letters, digits, - or _.");
             return;
         }
+        session.remember = login.remember();
         String password = login.password() == null ? "" : login.password();
+        if (password.isEmpty() && login.token() != null && !login.token().isEmpty()) {
+            // remembered: the token instead of the password. A stale one is refused but isn't a failed login: behind
+            // the lobby every web player has one address, and one old token mustn't lock everyone out
+            String account;
+            try {
+                account = tokenAccount(LoginTokens.hash(login.token()));
+            } catch (Exception e) {
+                e.printStackTrace();
+                refuse(session, "Couldn't check that account: " + e.getMessage());
+                return;
+            }
+            if (account == null || !account.equals(name)) {
+                refuse(session, "This device's saved login has run out: log in with your password.");
+                return;
+            }
+            session.loggedInAs = name;
+            session.events.add(new Event.LoginAccepted(session.remote && worldPassword != null, false));
+            return;
+        }
         String stored;
         try {
             stored = store == null ? unsavedPasswords.get(name) : store.passwordHash(name);
@@ -1034,7 +1105,60 @@ public class GameServer {
             }
             session.pendingPasswordHash = null;
         }
+        if (session.remember) {
+            String token = LoginTokens.newToken();
+            try {
+                saveToken(session.loggedInAs, LoginTokens.hash(token));
+                session.events.add(new Event.Remembered(token));
+            } catch (Exception e) {
+                e.printStackTrace();   // not remembered this time: the login still goes ahead
+            }
+            session.remember = false;
+        }
         join(session, session.loggedInAs);
+    }
+
+    private void saveToken(String name, String hash) throws Exception {
+        long expires = System.currentTimeMillis() + LoginTokens.LIFETIME_MILLIS;
+        if (store == null) {
+            unsavedTokens.put(hash, Map.entry(name, expires));
+        } else {
+            store.saveLoginToken(name, hash, expires);
+        }
+    }
+
+    /** The account a token's hash logs in as, or null; using it keeps it going another {@link LoginTokens#DAYS} days. */
+    private String tokenAccount(String hash) throws Exception {
+        long now = System.currentTimeMillis(), expires = now + LoginTokens.LIFETIME_MILLIS;
+        if (store != null) {
+            return store.loginTokenAccount(hash, now, expires);
+        }
+        Map.Entry<String, Long> entry = unsavedTokens.get(hash);
+        if (entry == null || entry.getValue() <= now) {
+            return null;
+        }
+        unsavedTokens.put(hash, Map.entry(entry.getKey(), expires));
+        return entry.getKey();
+    }
+
+    /** Log Out on a remembered device: its token stops working. Only your own. */
+    private void forgetToken(Session session, String token) {
+        if (session.loggedInAs == null || token == null || token.isEmpty()) {
+            return;
+        }
+        String hash = LoginTokens.hash(token);
+        try {
+            if (store == null) {
+                Map.Entry<String, Long> entry = unsavedTokens.get(hash);
+                if (entry != null && entry.getKey().equals(session.loggedInAs)) {
+                    unsavedTokens.remove(hash);
+                }
+            } else {
+                store.forgetLoginToken(session.loggedInAs, hash);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
     }
 
     private void refuse(Session session, String reason) {
@@ -1105,6 +1229,21 @@ public class GameServer {
             character.say(Event.MessageKind.NOTICE, "Also here: " + String.join(", ", alsoHere) + ".");
         }
         tellOthers(character, Event.MessageKind.NOTICE, name + " logged in.");
+        // the xp bonus: total level in every world (this one's recorded now, for the others)
+        if (store != null) {
+            try {
+                store.saveWorldTotal(character.name, world.name, character.totalLevel());
+                character.otherWorldsTotal = store.otherWorldsTotal(character.name, world.name);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+        long allWorlds = character.totalLevel() + character.otherWorldsTotal;
+        if (character.xpMultiplier() > 1) {
+            character.say(Event.MessageKind.NOTICE, "Total level " + allWorlds + " across your worlds: +"
+                    + Math.round((character.xpMultiplier() - 1) * 100) + "% xp (another +1% every "
+                    + GameCharacter.XP_BONUS_LEVELS + " levels).");
+        }
         character.emit(new Event.CapacityBonus(nodes.bonus()));
         character.emit(character.gymStanding());
         loggedOutFriends.remove(character.name);
@@ -1238,10 +1377,13 @@ public class GameServer {
 
     /** Debug "/4" (random known kind) or "/4 new" (a new kind): a monster right next to you. */
     private void spawnMonsterNextTo(GameCharacter character, boolean newKind) {
-        if (newKind || world.content.monsters.isEmpty()) {
-            applyContent(WorldGenerator.newMonsterType(world), character);
+        int biome = Biomes.pick(world, character.position(), random);
+        List<MonsterType> inBiome = world.content.monsters.stream().filter(m -> m.biome == biome).toList();
+        if (newKind || inBiome.isEmpty()) {
+            applyContent(WorldGenerator.newMonsterType(world, biome), character);
+            inBiome = world.content.monsters.stream().filter(m -> m.biome == biome).toList();
         }
-        List<MonsterType> kinds = world.content.monsters;
+        List<MonsterType> kinds = inBiome;
         MonsterType type = newKind ? kinds.get(kinds.size() - 1) : kinds.get(random.nextInt(kinds.size()));
         Position at = Discovery.freeSpot(this, character.position(), 1, 1, random);
         spawnMonster(type, at == null ? character.position() : at);

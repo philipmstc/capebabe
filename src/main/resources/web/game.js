@@ -2,6 +2,9 @@
 // Only what the server says changes it, apart from your own steps, which show right away and slide (prediction).
 import { Content, key } from './content.js';
 import { hueColor } from './term.js';
+import { skillSeed, fnv } from './sprites.js';
+import * as sfx from './sound.js';
+import { music, playSong, trackName } from './music.js';
 
 export const DIRS = { UP: [0, -1], DOWN: [0, 1], LEFT: [-1, 0], RIGHT: [1, 0] };
 export const dirOf = (dx, dy) => dx === 0 && dy === -1 ? 'UP' : dx === 0 && dy === 1 ? 'DOWN' : dx === -1 && dy === 0 ? 'LEFT' : dx === 1 && dy === 0 ? 'RIGHT' : null;
@@ -9,6 +12,8 @@ export const ARROWS = { UP: '▲', DOWN: '▼', LEFT: '◀', RIGHT: '▶' };
 
 const IDLE_RESET_MILLIS = 5 * 60 * 1000;
 const WALK_STALL_TICKS = 3;
+/** ActionStarted's label for a train ride (GameServer.ride). */
+const RIDING = 'riding the train';
 
 // ---- smooth movement ---------------------------------------------------------------------------------------------
 // The server moves things a tile at a time on its ticks; between them, whatever moved slides. Each step has its own
@@ -99,6 +104,16 @@ export class Game {
     this.frames = 0;
     // display settings, kept in this browser
     this.showProductTiers = true; this.compactChat = false; this.itemSort = 'AS_GOT'; this.lightMode = false; this.skillSort = 'FOUND';
+    this.soundOn = true; this.volume = 0.6;
+    sfx.sound.level = () => this.soundOn ? this.volume : 0;
+    // music: quieter than the effects by default; musicTrack is a track's key, or 'nearest' (the nearest town's)
+    this.musicOn = true; this.musicVolume = 0.3; this.musicTrack = 'nearest';
+    this.musicSeed = null;
+    // the bank's "X": the last amount typed in Deposit / Withdraw X..., offered again from then on (null: none yet)
+    this.bankX = null;
+    // a recipe's waypoint goes to its 'nearest' node, or its 'popular' one (the most used, all told)
+    this.waypointMode = 'nearest';
+    music.level = () => this.musicOn ? this.musicVolume : 0;
   }
 
   say(text, kind = 'INFO') {
@@ -113,11 +128,21 @@ export class Game {
       case 'Tick':
         this.serverTick = d.tick;
         this.lastTickAt = performance.now();
+        if (this.inWorld) this.updateMusic();
         this.glide.stepsThisTick = 0;
         for (const o of this.others.values()) o.glide.stepsThisTick = 0;
         break;
       case 'Welcome': this.welcome(d); break;
-      case 'ContentAdded': c.apply(d.batch); break;
+      case 'ContentAdded':
+        if (this.inWorld && d.batch.version === c.version + 1 && (d.batch.skills || []).length) sfx.discovery();
+        {
+          const before = this.inWorld ? new Set(this.tracks().map(t => t.key)) : null;
+          c.apply(d.batch);
+          for (const t of before ? this.tracks() : []) {
+            if (!before.has(t.key) && t.town) this.say('A new town at tation' + t.town.index + ', and a new soundtrack: ' + t.name + ' (Settings > Track)', 'NOTICE');
+          }
+        }
+        break;
       case 'EntityEntered': this.others.set(d.entity.id, { info: d.entity, glide: new Glide(d.entity.position.x, d.entity.position.y) }); break;
       case 'EntityUpdated': { const o = this.others.get(d.entity.id); if (o) o.info = d.entity; break; }
       case 'EntityLeft': this.others.delete(d.id); break;
@@ -154,10 +179,12 @@ export class Game {
         }
         break;
       case 'ActionStarted':
+        if (d.label === RIDING) sfx.trainStart();
         this.currentAction = d;
         this.trackerActive(true);
         break;
       case 'ActionStopped':
+        if (this.currentAction && this.currentAction.label === RIDING) sfx.trainArrive();
         this.currentAction = null;
         this.trackerActive(false);
         break;
@@ -166,6 +193,8 @@ export class Game {
         this.xp.set(d.skillId, d.totalXp);
         this.trackerRecord(skill, d.amount);
         if (d.at) this.popup(d.at.x, d.at.y, '+' + d.amount + 'xp', this.skillColor(skill), 0);
+        // something made (combat xp comes from hits, which have their own sounds)
+        if (skill && skill.type !== 'COMBAT') sfx.craft(skillSeed(this.worldName, skill));
         break;
       }
       case 'OracleSaid': this.oracle = d; this.oracleAt = performance.now(); break;
@@ -180,11 +209,12 @@ export class Game {
         this.blessingLeft = d.left; this.blessingStrength = d.strength;
         break;
       case 'Prestiged':
+        sfx.prestige();
         this.xp.set(d.skillId, 0);
         this.prestige.set(d.skillId, d.prestige);
         this.bankedXp.set(d.skillId, d.bankedXp);
         break;
-      case 'LevelUp': this.levelUp(c.skillsById.get(d.skillId), d.from, d.to); break;
+      case 'LevelUp': sfx.levelUp(); this.levelUp(c.skillsById.get(d.skillId), d.from, d.to); break;
       case 'InventoryChanged': {
         const p = c.products.get(d.productId);
         if (d.count > 0 || this.inventory.has(p)) this.inventory.set(p, d.count);
@@ -212,18 +242,27 @@ export class Game {
       case 'ColorChanged': this.colorIndex = d.colorIndex; break;
       case 'RunningChanged': this.running = d.running; break;
       case 'AutoInvestigateChanged': this.autoInvestigate = d.on; break;
-      case 'HpChanged': this.hp = d.hp; this.maxHp = d.maxHp; break;
+      case 'HpChanged':
+        if (d.hp <= 0 && this.hp > 0) sfx.knockedOut();
+        this.hp = d.hp; this.maxHp = d.maxHp;
+        break;
       case 'Hit': {
         const me = d.targetId === this.id;
         let side = 0;
         if (d.from) side = Math.sign(d.at.x - d.from.x) || (me ? -1 : 1);
         this.popup(d.at.x, d.at.y, String(d.damage), d.damage === 0 ? 'BLUE' : 'RED', side, true);
+        // your own swings (at a monster, or the Gym's dummy) and what hits you; others' fights stay quiet
+        if (me) { if (d.damage > 0) sfx.hurt(); else sfx.dodge(); }
+        else if (d.from && this.server && d.from.x === this.server.x && d.from.y === this.server.y) {
+          if (d.damage > 0) sfx.slice(); else sfx.thud();
+        }
         break;
       }
       case 'HomeChanged': this.lastActionAt = d.lastActionAt; break;
       case 'Message': this.say(d.text, d.kind || 'INFO'); break;
       case 'Chat': this.log.push({ text: d.text, kind: 'CHAT', from: d.from, colorIndex: d.colorIndex, at: performance.now() }); break;
       case 'Whisper':
+        if (d.from !== this.name) sfx.whisper();
         this.log.push({ text: d.text, kind: 'CHAT', from: d.from === this.name ? 'to ' + d.to : 'from ' + d.from, colorIndex: d.colorIndex, at: performance.now() });
         break;
       case 'Friends': this.friends = d.friends; break;
@@ -266,6 +305,63 @@ export class Game {
     this.serverTick = w.tick; this.statsTick = w.tick; this.lastTickAt = performance.now();
     this.inWorld = true;
     this.say('Welcome to ' + this.worldName + ', ' + this.name + '!', 'NOTICE');
+  }
+
+  /**
+   * The towns (Stations.towns): each bank with its nearest station, if that's within 40 either way; in the order the
+   * banks appeared. A station with two banks by it is one town.
+   */
+  towns() {
+    const c = this.content, line = c.buildings.filter(b => b.kind === 'STATION');
+    const platform = b => ({ x: b.x + 2, y: b.y + b.height });
+    const towns = [];
+    for (const bank of c.buildings.filter(b => b.kind === 'BANK')) {
+      const near = line.map(b => ({ b, d: (platform(b).x - bank.x) ** 2 + (platform(b).y - bank.y) ** 2 }))
+        .sort((p, q) => p.d - q.d || line.indexOf(p.b) - line.indexOf(q.b))[0];
+      if (!near || Math.max(Math.abs(platform(near.b).x - bank.x), Math.abs(platform(near.b).y - bank.y)) > 40) continue;
+      if (towns.some(t => t.station === near.b)) continue;
+      towns.push({ bank, station: near.b, index: line.indexOf(near.b) });
+    }
+    return towns;
+  }
+
+  /**
+   * The soundtracks: one a town (music.js, seeded by the world and the town's bank), in the order the towns appeared;
+   * a world with no towns yet has one "home" song. {key, seed, name, town}.
+   */
+  tracks() {
+    const towns = this.towns();
+    if (!towns.length) {
+      const seed = this.worldName + '/home';
+      return [{ key: 'home', seed, name: trackName(seed), town: null }];
+    }
+    return towns.map(town => {
+      const seed = this.worldName + '/town/' + town.bank.id;
+      return { key: 'town' + town.bank.id, seed, name: trackName(seed), town };
+    });
+  }
+
+  /** The track playing: the one picked in Settings, or (Track: nearest) the nearest town's to where you are. */
+  currentTrack() {
+    const tracks = this.tracks();
+    const picked = this.musicTrack !== 'nearest' && tracks.find(t => t.key === this.musicTrack);
+    if (picked) return picked;
+    let best = tracks[0], bestD = Infinity;
+    for (const t of tracks) {
+      if (!t.town) continue;
+      const s = t.town.station, d = (s.x + 2 - this.x) ** 2 + (s.y + s.height - this.y) ** 2;
+      if (d < bestD) { best = t; bestD = d; }
+    }
+    return best;
+  }
+
+  /** Starts (or fades over to) the track that should be playing; cheap when it already is. */
+  updateMusic(force = false) {
+    const track = this.currentTrack();
+    const seed = track ? track.seed : null;
+    if (!force && seed === this.musicSeed) return;
+    this.musicSeed = seed;
+    playSong(seed);
   }
 
   levelUp(skill, from, to) {
@@ -411,13 +507,29 @@ export class Game {
   }
 
   // ---- what you can work out ---------------------------------------------------------------------------------
-  level(skill) { return this.content.levelFor(this.xp.get(skill.id) || 0); }
+  // up to 100, 5 more a prestige (Levels.levelFor)
+  /** Levels a skill is ahead of its xp: combat starts at 10 (Levels.COMBAT_HEAD_START), so 10 -> 11 costs what 1 -> 2 does. */
+  levelOffset(skill) { return skill && skill.type === 'COMBAT' ? (this.content.meta.combatHeadStart || 0) : 0; }
+  level(skill) { return Math.min(this.content.virtualLevelFor(this.xp.get(skill.id) || 0) + this.levelOffset(skill), this.maxLevel(skill)); }
+  maxLevel(skill) { return this.content.maxLevelAt(this.getPrestige(skill)); }
   experience(skill) { return this.xp.get(skill.id) || 0; }
   getPrestige(skill) { return this.prestige.get(skill.id) || 0; }
+  /**
+   * Whether {@code level} is reachable in {@code skill} as you are: within its top level (100 + 5 a prestige), and with
+   * a prestige if it needs one (x4, the tiers past T4). Tables show "-" for what isn't.
+   */
+  reachable(skill, level, needsPrestige = false) {
+    return level >= 0 && level <= this.maxLevel(skill) && (!needsPrestige || this.getPrestige(skill) >= 1);
+  }
+  /** The tiers of {@code skill} worth showing you: those whose unlock you could reach (T5 after a prestige, T6 once the top level's 120). */
+  visibleTiers(skill) {
+    const p = this.getPrestige(skill);
+    return (skill.line ? skill.line.recipes : []).filter((r, t) => this.content.prestigeMet(t, p) && r.levelNeeded <= this.maxLevel(skill));
+  }
   lifetimeExperience(skill) { return (this.bankedXp.get(skill.id) || 0) + this.experience(skill); }
   stackLevel(skill) { return this.content.virtualLevelFor(this.lifetimeExperience(skill)); }
-  combatLevel() { return Math.max(1, ...this.content.skills.filter(s => s.type === 'COMBAT').map(s => this.level(s))); }
-  totalLevel() { return this.content.skills.reduce((n, s) => n + this.level(s) + this.getPrestige(s) * (this.content.maxLevel - 1), 0); }
+  combatLevel() { return Math.max(1 + (this.content.meta.combatHeadStart || 0), ...this.content.skills.filter(s => s.type === 'COMBAT').map(s => this.level(s))); }
+  totalLevel() { return this.content.skills.reduce((n, s) => n + this.level(s) + this.content.levelsKeptByPrestiges(this.getPrestige(s)), 0); }
   totalExperience() { return this.content.skills.reduce((n, s) => n + this.lifetimeExperience(s), 0); }
   trophies() { return this.content.trophies(this.name); }
   inventorySlots() { return this.meta.baseSlots + this.trophySlots; }
@@ -432,9 +544,12 @@ export class Game {
     return skill ? Math.max(1, this.stackLevel(skill)) : 1;
   }
 
-  madePerCraft(recipe) { return this.content.yield(recipe.skill.type, recipe.tier, this.level(recipe.skill)); }
-  status(node) { return this.nodeStatus.get(node.id) || { nodeId: node.id, charges: node.maxCharges, depleted: false, users: 0 }; }
-  lockedFor(node) { return this.level(node.recipe.skill) < node.recipe.levelNeeded; }
+  madePerCraft(recipe) { return this.content.yield(recipe.skill.type, recipe.tier, this.level(recipe.skill), this.getPrestige(recipe.skill)); }
+  status(node) { return this.nodeStatus.get(node.id) || { nodeId: node.id, charges: node.maxCharges, depleted: false, users: 0, uses: 0 }; }
+  lockedFor(node) {
+    const recipe = node.recipe;
+    return this.level(recipe.skill) < recipe.levelNeeded || !this.content.prestigeMet(recipe.tier, this.getPrestige(recipe.skill));
+  }
 
   /** A skill's own colour (DamageColor.skillHue), or its dark version. */
   skillColor(skill, dark) {
@@ -504,7 +619,7 @@ export class Game {
     if (recipe) {
       if (recipe.levelNeeded === goal.level) what = product.name + ' unlocks';
       else {
-        const times = [2, 3].find(t => this.content.yieldLevel(skill.type, recipe.tier, t) === goal.level);
+        const times = this.content.yieldSteps().find(t => this.content.yieldLevel(skill.type, recipe.tier, t) === goal.level);
         what = product.name + (times ? ' x' + times : '');
       }
     }
@@ -524,7 +639,7 @@ export class Game {
     if (b && b.kind === 'BANK') this.bankOpen = true;
     else if (b && b.kind === 'STATION') this.stationOpen = true;
     else if (b && b.kind === 'CHURCH') this.churchOpen = true;
-    else if (b && b.kind === 'MERCHANT' && this.metMerchant) this.merchantOpen = true;
+    else if (b && b.kind === 'MERCHANT') { this.merchantOpen = true; this.merchantAt = b; }
     // the Gym: a window (train, trophies on display); q while training just stops
     else if (b && b.kind === 'GYM' && !this.training()) { this.gymOpen = true; return; }
     this.send('Perform');
@@ -583,16 +698,61 @@ export class Game {
   ride(stationId) { this.send('Ride', { stationId }); }
   buyTickets(count) { this.send('BuyTickets', { count }); }
   trade(product, count) { this.send('Trade', { productId: product.id, count }); }
+  swap(product, count) { this.send('Swap', { productId: product.id, count }); }
 
-  /** The nearest node making {@code recipe} that isn't empty. */
+  /**
+   * The skill a town's Merch Ant gives out (Merchants.offer on the server, worked out the same way): the one scoring
+   * highest for the world's name and the ant's building id (FNV-1a), among the skills with a product line.
+   */
+  merchantOffer(building) {
+    let best = null, bestScore = -1;
+    for (const skill of this.content.craftingSkills()) {
+      if (!skill.line || !skill.line.recipes.length) continue;
+      const score = fnv(this.worldName + '/merchant/' + building.id + '/' + skill.id);
+      if (score > bestScore || (score === bestScore && skill.id < best.id)) { best = skill; bestScore = score; }
+    }
+    return best;
+  }
+
+  /** What 2 of {@code item} swap for with a Merch Ant giving {@code offer}'s: its item of the same tier, or null. */
+  swapFor(offer, item) {
+    const made = offer && item ? this.content.madeBy(item) : null;
+    if (!made || made.skill === offer) return null;
+    const tier = made.skill.line ? made.skill.line.recipes.indexOf(made) : -1;
+    return tier >= 0 && tier < offer.line.recipes.length ? offer.line.recipes[tier].product : null;
+  }
+
+  /** The node your action's on (crafting or gathering there), if any. */
+  usingNode() {
+    const a = this.currentAction;
+    return a && a.nodeId >= 0 ? this.content.nodes.get(a.nodeId) || null : null;
+  }
+
+  /** The nearest node making {@code recipe} that isn't empty, and isn't the one you're using (you're already there). */
   nearestNode(recipe) {
     let best = null, steps = Infinity;
+    const using = this.usingNode();
     for (const node of this.content.nodes.values()) {
-      if (node.recipe !== recipe || this.status(node).depleted) continue;
+      if (node.recipe !== recipe || this.status(node).depleted || node === using) continue;
       const s = this.stepsTo(node);
       if (s < steps || (s === steps && node.id < best.id)) { best = node; steps = s; }
     }
     return best;
+  }
+
+  /**
+   * The node making {@code recipe} that's been used the most (Event.NodeStatus.uses): where people train it. Ties go
+   * to the nearer; the one you're using is left out, as for nearestNode. None used yet: the nearest.
+   */
+  popularNode(recipe) {
+    let best = null, uses = 0, steps = Infinity;
+    const using = this.usingNode();
+    for (const node of this.content.nodes.values()) {
+      if (node.recipe !== recipe || node === using) continue;
+      const n = this.status(node).uses || 0, s = this.stepsTo(node);
+      if (n > uses || (n === uses && n > 0 && s < steps)) { best = node; uses = n; steps = s; }
+    }
+    return best || this.nearestNode(recipe);
   }
 
   hasWaypoint(recipe) { return this.waypoints.some(n => n.recipe === recipe); }
@@ -603,10 +763,16 @@ export class Game {
       this.say('Waypoint cleared.');
       return;
     }
-    const node = this.nearestNode(recipe);
-    if (!node) { this.say('No known node makes ' + recipe.product.name + ' yet.'); return; }
+    const node = this.waypointMode === 'popular' ? this.popularNode(recipe) : this.nearestNode(recipe);
+    if (!node) {
+      const using = this.usingNode();
+      this.say((using && using.recipe === recipe ? 'No other node makes ' : 'No known node makes ') + recipe.product.name + ' yet.');
+      return;
+    }
     this.waypoints.push(node);
-    this.say('Waypoint: ' + recipe.product.name + ' at (' + node.x + ',' + node.y + '), ' + this.stepsTo(node) + ' steps away.');
+    const used = this.status(node).uses || 0;
+    this.say('Waypoint: ' + recipe.product.name + ' at (' + node.x + ',' + node.y + '), ' + this.stepsTo(node) + ' steps away'
+      + (this.waypointMode === 'popular' && used ? ', used ' + used + ' times.' : '.'));
   }
 
   clearOtherWaypoints(recipe) {

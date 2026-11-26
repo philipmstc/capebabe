@@ -3,6 +3,7 @@ package net.shchoo.scafe.scafe.server;
 import net.shchoo.scafe.scafe.model.WorldContent;
 import net.shchoo.scafe.scafe.model.Stacks;
 import net.shchoo.scafe.scafe.model.Building;
+import net.shchoo.scafe.scafe.model.Merchants;
 import net.shchoo.scafe.scafe.model.EquipSlot;
 import net.shchoo.scafe.scafe.model.Direction;
 import net.shchoo.scafe.scafe.model.Goal;
@@ -86,7 +87,7 @@ public class GameCharacter implements Walker.Mobile {
     ActionProgress currentAction;
     Combat.Fight currentFight;
     /** Doesn't come back by itself: a church (q) or getting knocked out fills it up. Saved. */
-    int hp = Combat.maxHp(1);
+    int hp = Combat.maxHp(1 + Levels.COMBAT_HEAD_START);
     /** Crafting heals: 1 hp every this many crafts, at any nodes, AFK ones not counting. */
     static final int CRAFTS_PER_HP = 20;
     /** Crafts towards the next hp (not saved: logging out starts it over). */
@@ -180,8 +181,9 @@ public class GameCharacter implements Walker.Mobile {
     }
 
     /**
-     * At Lv. 100 in a crafting skill: start it over -- its xp banked and back to 0 (Lv. 1), the prestige count up
-     * one. What it makes from now on is the prestige version, which hits harder.
+     * At its top level in a crafting skill (100, then 5 more a prestige: {@link Levels#maxLevel}): start it over --
+     * its xp banked and back to 0 (Lv. 1), the prestige count up one, the top 5 levels higher. What it makes from
+     * now on is the prestige version, which hits harder.
      */
     void prestige(Skill skill) {
         if (skill == null) {
@@ -191,8 +193,9 @@ public class GameCharacter implements Walker.Mobile {
             say("Combat can't be prestiged (yet).");
             return;
         }
-        if (getLevel(skill) < Levels.MAX_LEVEL) {
-            say("Reach " + skill.name + " Lv. " + Levels.MAX_LEVEL + " to prestige it.");
+        int top = Levels.maxLevel(getPrestige(skill));
+        if (getLevel(skill) < top) {
+            say("Reach " + skill.name + " Lv. " + top + " to prestige it.");
             return;
         }
         long banked = bankedXp.merge(skill, getExperience(skill), Long::sum);
@@ -201,7 +204,8 @@ public class GameCharacter implements Walker.Mobile {
         infoChanged = true;
         saveSoon = true;
         emit(new Event.Prestiged(skill.id, times, banked));
-        say(Event.MessageKind.NOTICE, skill.name + " prestige " + times + "! Back to Lv. 1 -- what you make with it now hits harder.");
+        say(Event.MessageKind.NOTICE, skill.name + " prestige " + times + "! Back to Lv. 1, up to Lv. " + Levels.maxLevel(times)
+                + " now -- what you make with it now hits harder.");
         meetMerchantIfDue();
     }
 
@@ -257,6 +261,36 @@ public class GameCharacter implements Walker.Mobile {
                 + (kept < back ? " (" + (back - kept) + " sent to your bank)." : "."));
     }
 
+    /**
+     * At a Merch Ant that gives {@code offer}'s items (anyone, prestige or not): {@code count} times, 2 x {@code item}
+     * for 1 of {@code offer}'s item of the same tier ({@link Merchants#swapFor}); no more times than you have pairs.
+     * What doesn't fit in the inventory goes to the bank.
+     */
+    void swap(Skill offer, Product item, int count) {
+        Product back = Merchants.swapFor(content, offer, item);
+        if (back == null) {
+            say(offer == null ? "The Merch Ant has nothing to swap yet."
+                    : "The Merch Ant only swaps items made by other skills than " + offer.name + ".");
+            return;
+        }
+        int n = Math.min(count, inventory.getOrDefault(item, 0) / Merchants.SWAP_IN);
+        if (n <= 0) {
+            say("The Merch Ant wants " + Merchants.SWAP_IN + " x " + item.name + " for each " + back.name + ".");
+            return;
+        }
+        changeInventory(item, -n * Merchants.SWAP_IN);
+        int kept = Math.min(n, Stacks.room(content, inventory, back, this::stackLevel, inventorySlots()));
+        if (kept > 0) {
+            changeInventory(back, kept);
+        }
+        if (kept < n) {
+            changeBank(back, n - kept);
+        }
+        saveSoon = true;
+        say("The Merch Ant takes " + (n * Merchants.SWAP_IN) + " x " + item.name + " and gives you " + n + " x " + back.name
+                + (kept < n ? " (" + (n - kept) + " sent to your bank)." : "."));
+    }
+
     void disconnect() {
         this.outbox = event -> {};
     }
@@ -310,8 +344,9 @@ public class GameCharacter implements Walker.Mobile {
         return position().step(facing);
     }
 
+    /** Up to 100, and 5 more for each prestige of it ({@link Levels#maxLevel}). */
     public int getLevel(Skill skill) {
-        return Levels.levelFor(getExperience(skill));
+        return Levels.levelFor(skill, getExperience(skill), getPrestige(skill));
     }
 
     /** What a skill's items stack to: its virtual level, from all its xp across prestiges ({@link Stacks}). */
@@ -323,9 +358,10 @@ public class GameCharacter implements Walker.Mobile {
         return xp.getOrDefault(skill, 0L);
     }
 
-    /** Your combat skill's level (1 until the world has one / you've trained it). */
+    /** Your combat skill's level: 10 to start with ({@link Levels#COMBAT_HEAD_START}), even before you've trained it. */
     public int combatLevel() {
-        return xp.keySet().stream().filter(s -> s.type == SkillType.COMBAT).mapToInt(this::getLevel).max().orElse(1);
+        return xp.keySet().stream().filter(s -> s.type == SkillType.COMBAT).mapToInt(this::getLevel).max()
+                .orElse(1 + Levels.COMBAT_HEAD_START);
     }
 
     public int maxHp() {
@@ -333,7 +369,7 @@ public class GameCharacter implements Walker.Mobile {
     }
 
     public boolean isLockedFor(Node node) {
-        return !node.recipe.levelMet(getLevel(node.skill()));
+        return !node.recipe.unlocked(getLevel(node.skill()), getPrestige(node.skill()));
     }
 
     public boolean hasTried(Node node) {
@@ -374,7 +410,7 @@ public class GameCharacter implements Walker.Mobile {
 
     /** How many one craft of {@code recipe} makes at your level ({@link Tiers}). */
     int madePerCraft(Recipe recipe) {
-        return Tiers.yield(recipe.skill.type, Tiers.of(recipe), getLevel(recipe.skill));
+        return Tiers.yield(recipe.skill.type, Tiers.of(recipe), getLevel(recipe.skill), getPrestige(recipe.skill));
     }
 
     /** At least one slot free (for something new, like a drop). */
@@ -781,7 +817,27 @@ public class GameCharacter implements Walker.Mobile {
         return nodes;
     }
 
+    /** Every this many total levels (all worlds together) adds {@link #XP_BONUS_STEP} to xp gained. */
+    public static final int XP_BONUS_LEVELS = 250;
+    public static final double XP_BONUS_STEP = 0.01;
+
+    /** Total level in the other worlds sharing accounts.db (as they last saved it), for the xp bonus. Not saved here. */
+    long otherWorldsTotal;
+
+    /** Total level in this world: a level a skill (1 even untouched) plus what prestiges keep, as the clients add it up. */
+    int totalLevel() {
+        int gained = xp.keySet().stream().mapToInt(skill -> getLevel(skill) - 1).sum()
+                + prestige.values().stream().mapToInt(Levels::levelsKeptByPrestiges).sum();
+        return content.skills.size() + gained;
+    }
+
+    /** 1.00 below 250 total levels across all worlds, 1.01 from 250, 1.02 from 500... (no in-between steps). */
+    double xpMultiplier() {
+        return 1 + XP_BONUS_STEP * ((totalLevel() + otherWorldsTotal) / XP_BONUS_LEVELS);
+    }
+
     void gainExperience(Skill skill, long gained) {
+        gained = Math.round(gained * xpMultiplier());
         int before = getLevel(skill);
         long total = getExperience(skill) + gained;
         xp.put(skill, total);
@@ -982,9 +1038,9 @@ public class GameCharacter implements Walker.Mobile {
     }
 
     Event.EntityInfo info() {
-        // a prestige keeps the 99 levels it took: the total never goes down
+        // a prestige keeps the levels it took (99, then 104...): the total never goes down
         int levelsGained = xp.keySet().stream().mapToInt(skill -> getLevel(skill) - 1).sum()
-                + prestige.values().stream().mapToInt(times -> times * (Levels.MAX_LEVEL - 1)).sum();
+                + prestige.values().stream().mapToInt(Levels::levelsKeptByPrestiges).sum();
         return Event.EntityInfo.player(id, name, position(), facing, levelsGained, hp, maxHp(), colorIndex, combatLevel(),
                 afk());
     }

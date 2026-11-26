@@ -14,7 +14,7 @@ public record XpTarget(int level, int targetLevel, boolean goal, long fromXp, lo
     public static XpTarget of(Player player, Skill skill) {
         int level = player.getLevel(skill);
         long xp = player.getExperience(skill);
-        if (level >= Levels.MAX_LEVEL) {
+        if (level >= player.maxLevel(skill)) {
             return new XpTarget(level, level, false, 0, 1, 1);
         }
         int goalLevel = player.goals.stream()
@@ -22,9 +22,9 @@ public record XpTarget(int level, int targetLevel, boolean goal, long fromXp, lo
                 .mapToInt(Goal::level)
                 .min().orElse(0);
         if (goalLevel > 0) {
-            return new XpTarget(level, goalLevel, true, 0, xp, Skill.XP_PER_LEVEL[goalLevel - 1]);
+            return new XpTarget(level, goalLevel, true, 0, xp, Levels.xpAt(goalLevel));
         }
-        return new XpTarget(level, level + 1, false, Skill.XP_PER_LEVEL[level - 1], xp, Skill.XP_PER_LEVEL[level]);
+        return new XpTarget(level, level + 1, false, Levels.xpAt(level), xp, Levels.xpAt(level + 1));
     }
 
     public boolean maxed() {

@@ -34,8 +34,10 @@ public record Goal(Skill skill, int level, Product product) {
             if (recipe.levelNeeded == level) {
                 return new Goal(skill, level, recipe.product);
             }
-            if (Tiers.yieldLevel(skill.type, t, 2) == level || Tiers.yieldLevel(skill.type, t, 3) == level) {
-                yields = recipe.product;
+            for (int times = 2; times <= Tiers.MAX_YIELD; times++) {
+                if (Tiers.yieldLevel(skill.type, t, times) == level) {
+                    yields = recipe.product;
+                }
             }
             if (recipe.levelNeeded <= level) {
                 highest = recipe.product;
@@ -81,7 +83,7 @@ public record Goal(Skill skill, int level, Product product) {
             if (recipes.get(t).levelNeeded == level) {
                 return product.name + " unlocks";
             }
-            for (int times = 2; times <= 3; times++) {
+            for (int times = 2; times <= Tiers.MAX_YIELD; times++) {
                 if (Tiers.yieldLevel(skill.type, t, times) == level) {
                     return product.name + " x" + times;
                 }

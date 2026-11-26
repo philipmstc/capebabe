@@ -1,6 +1,10 @@
 package net.shchoo.scafe.scafe.server;
 
+import net.shchoo.scafe.scafe.generation.ProductLineFactory;
 import net.shchoo.scafe.scafe.generation.WorldGenerator;
+import net.shchoo.scafe.scafe.model.SkillType;
+import net.shchoo.scafe.scafe.model.WorldContent;
+import net.shchoo.scafe.scafe.model.Biomes;
 import net.shchoo.scafe.scafe.model.Building;
 import net.shchoo.scafe.scafe.model.Stations;
 import net.shchoo.scafe.scafe.model.ContentBatch;
@@ -48,6 +52,18 @@ public class Discovery {
     }
 
     public static final double SKILL_BACKOFF = 0.6;
+    /**
+     * Each primary or secondary nothing's made from yet takes this many skills off the new-skill backoff (x1.67 each):
+     * dead ends in the skill graph pull the next skill in sooner, so skills tend to turn up in families.
+     */
+    public static final int OPEN_END_DISCOUNT = 1;
+
+    /** How many skills the new-skill backoff counts: the crafting skills, less the open ends'. */
+    public static int skillBackoffCount(WorldContent content) {
+        List<Skill> crafting = content.craftingSkills();
+        long openEnds = crafting.stream().filter(s -> s.type != SkillType.TERTIARY && ProductLineFactory.unused(s)).count();
+        return (int) Math.max(0, crafting.size() - OPEN_END_DISCOUNT * openEnds);
+    }
     /** A tithe's new-skill chance per item given, before the backoff (capped at a step's: 1500 items). */
     public static final double TITHE_CHANCE_PER_ITEM = 0.00002;
     /**
@@ -135,7 +151,7 @@ public class Discovery {
         double base = Math.min(Trigger.MOVED.skillChance, items * TITHE_CHANCE_PER_ITEM);
         // not one of the oracle's rolls (its tiny chance would drag the average down): it's weighed generously instead
         server.oracle().tithed(items);
-        if (random.nextDouble() < chance(base, SKILL_BACKOFF, server.world.content.craftingSkills().size())) {
+        if (random.nextDouble() < chance(base, SKILL_BACKOFF, skillBackoffCount(server.world.content))) {
             discoverSkill(server, character);
         }
     }
@@ -144,7 +160,7 @@ public class Discovery {
     void discover(GameServer server, GameCharacter character, Trigger trigger) {
         World world = server.world;
         server.oracle().rolled(trigger.skillChance);
-        if (random.nextDouble() < chance(trigger.skillChance, SKILL_BACKOFF, world.content.craftingSkills().size())) {
+        if (random.nextDouble() < chance(trigger.skillChance, SKILL_BACKOFF, skillBackoffCount(world.content))) {
             discoverSkill(server, character);
         }
         boolean anySkills = !world.content.craftingSkills().isEmpty();
@@ -153,9 +169,10 @@ public class Discovery {
                 < blessed * chance(trigger.nodeChance, NODE_BACKOFF, nodesNear(world, character.position()))) {
             discoverNode(server, character);
         }
-        if (anySkills
-                && random.nextDouble() < chance(trigger.monsterKindChance, MONSTER_KIND_BACKOFF, world.content.monsters.size())) {
-            discoverMonsterKind(server, character);
+        // monster kinds are found per biome (Biomes): the backoff counts the kinds of the biome you're in
+        int biome = Biomes.pick(world, character.position(), random);
+        if (anySkills && random.nextDouble() < chance(trigger.monsterKindChance, MONSTER_KIND_BACKOFF, kindsIn(world, biome).size())) {
+            discoverMonsterKind(server, character, biome);
         }
         if (trigger == Trigger.MOVED && farFromStations(world, character.position()) && random.nextDouble() < STATION_CHANCE) {
             server.discoverStation(character);
@@ -166,10 +183,62 @@ public class Discovery {
     /** A known kind of monster might show up near you (fewer, the more there already are; more out in the wilds). */
     void rollMonsterSpawn(GameServer server, GameCharacter character, Trigger trigger) {
         World world = server.world;
-        if (!world.content.monsters.isEmpty() && random.nextDouble() < spawnChance(world, character.position(),
+        List<MonsterType> kinds = kindsIn(world, Biomes.pick(world, character.position(), random));
+        if (!kinds.isEmpty() && random.nextDouble() < spawnChance(world, character.position(),
                 trigger, server.monsters().near(character.position(), MONSTER_CROWD_RADIUS))) {
-            spawnMonsterNear(server, character, pickKind(world.content.monsters, character.combatLevel()));
+            spawnMonsterNear(server, character, pickKind(kinds, character.combatLevel()));
         }
+    }
+
+    /** Near a town (this far from its platform, either axis) you get a starter monster if none's about. */
+    public static final int STARTER_TOWN_RANGE = 60;
+    /** "About": this far from you (either axis), counting the players here too. */
+    public static final int STARTER_VICINITY = 12;
+
+    /**
+     * So new players can always train combat: anyone near a town with fewer of its biome's first (easiest) kind of
+     * monster near them than there are players there gets one more spawned by them (two players, two of them...). A
+     * town whose biome has no kinds yet finds its first. Every {@link GameServer#STARTER_CHECK_TICKS} ticks, with
+     * discovery on.
+     */
+    void keepStartersNearTowns(GameServer server) {
+        if (!enabled) {
+            return;
+        }
+        World world = server.world;
+        List<Building> towns = Stations.towns(world.content);
+        if (towns.isEmpty() || world.content.craftingSkills().isEmpty()) {
+            return;
+        }
+        for (GameCharacter character : List.copyOf(server.onlineCharacters())) {
+            if (character.isDown() || character.isRiding()) {
+                continue;
+            }
+            Position at = character.position();
+            Building town = towns.stream().filter(t -> t.within(at, STARTER_TOWN_RANGE)).findFirst().orElse(null);
+            if (town == null) {
+                continue;
+            }
+            int biome = Biomes.ofTown(world, town);
+            List<MonsterType> kinds = kindsIn(world, biome);
+            if (kinds.isEmpty()) {
+                discoverMonsterKind(server, character, biome);
+                continue;
+            }
+            MonsterType starter = kinds.stream().min(java.util.Comparator.comparingInt((MonsterType k) -> k.level)
+                    .thenComparingInt(k -> k.id)).orElseThrow();
+            long players = server.onlineCharacters().stream().filter(o -> Monsters.distance(o.position(), at) <= STARTER_VICINITY).count();
+            long starters = server.monsters().all().stream()
+                    .filter(m -> m.type == starter && Monsters.distance(m.position(), at) <= STARTER_VICINITY).count();
+            if (starters < players) {
+                spawnMonsterNear(server, character, starter);
+            }
+        }
+    }
+
+    /** The kinds of monster found in {@code biome} so far. */
+    static List<MonsterType> kindsIn(World world, int biome) {
+        return world.content.monsters.stream().filter(m -> m.biome == biome).toList();
     }
 
     /**
@@ -197,7 +266,12 @@ public class Discovery {
     }
 
     void discoverMonsterKind(GameServer server, GameCharacter character) {
-        server.applyContent(WorldGenerator.newMonsterType(server.world), character);
+        discoverMonsterKind(server, character, Biomes.pick(server.world, character.position(), random));
+    }
+
+    /** A new kind for {@code biome} (the one you're in), and one shows up by you. */
+    void discoverMonsterKind(GameServer server, GameCharacter character, int biome) {
+        server.applyContent(WorldGenerator.newMonsterType(server.world, biome), character);
         List<MonsterType> kinds = server.world.content.monsters;
         MonsterType kind = kinds.get(kinds.size() - 1);
         character.say(Event.MessageKind.NOTICE, "Something new is out there: " + kind.name + " (Lv. " + kind.level + ").");
@@ -281,8 +355,9 @@ public class Discovery {
         int charges = 5 + random.nextInt(16);
         int respawnTicks = 20 + random.nextInt(41);
         Recipe prayedFor = weight != null ? null : character.blessing;
-        ContentBatch batch = WorldGenerator.newNode(server.world, at, capacity, charges, respawnTicks, weight != null
-                ? weight : prayedFor != null
+        ToIntFunction<Recipe> given = weight;
+        ContentBatch batch = WorldGenerator.newNode(server.world, at, capacity, charges, respawnTicks, given != null
+                ? recipe -> Tiers.discoverable(recipe) ? given.applyAsInt(recipe) : 0 : prayedFor != null
                 ? recipe -> recipe.id == prayedFor.id ? 1 : 0
                 : recipe -> nodeWeight(recipe, character.getLevel(recipe.skill)));
         server.applyContent(batch, character);
@@ -303,6 +378,9 @@ public class Discovery {
     /** How likely {@code recipe} is to be a new node's, for someone at {@code level} in its skill. */
     static int nodeWeight(Recipe recipe, int level) {
         int tier = Tiers.of(recipe);
+        if (!Tiers.discoverable(recipe)) {
+            return 0;   // past prestige: only ever prayed for
+        }
         int[] weights = TIER_WEIGHTS[Math.min(TIER_WEIGHTS.length, tiersUnlocked(level)) - 1];
         int byTier = tier >= 0 && tier < weights.length ? weights[tier] : 1;
         return (recipe.levelMet(level) ? UNLOCKED_WEIGHT : 1) * byTier;

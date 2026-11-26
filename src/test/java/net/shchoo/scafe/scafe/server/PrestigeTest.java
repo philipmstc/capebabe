@@ -89,13 +89,15 @@ class PrestigeTest {
         assertEquals(xp, player.lifetimeExperience(mine(primary)), "nothing lost: banked");
         assertEquals(totalLevel, player.totalLevel(), "the total level never goes down");
         assertEquals(totalXp, player.totalExperience(), "nor the total xp");
-        assertTrue(log.contains(primary.name + " prestige 1! Back to Lv. 1 -- what you make with it now hits harder."));
+        assertTrue(log.contains(primary.name + " prestige 1! Back to Lv. 1, up to Lv. 105 now -- what you make with it now hits harder."), log.toString());
 
-        toMax();
+        long again = Levels.xpAt(105);   // the top's 5 higher now
+        player.send(new Intent.Admin("5", List.of(primary.name, String.valueOf(again))));
+        ticks(1);
         player.prestige(mine(primary));
         ticks(1);
         assertEquals(2, player.getPrestige(mine(primary)), "as many times as you like");
-        assertEquals(2 * xp, player.lifetimeExperience(mine(primary)));
+        assertEquals(xp + again, player.lifetimeExperience(mine(primary)));
     }
 
     @Test
@@ -110,6 +112,37 @@ class PrestigeTest {
         assertEquals(Levels.virtualLevelFor(xp), server.online(player.id).stackLevel(primary), "on the server too");
         toMax();
         assertTrue(player.stackSize(player.content.product(item.id)) > Levels.MAX_LEVEL, "and past 100 with more");
+    }
+
+    @Test
+    void eachPrestigeRaisesTheTopLevelBy5() {
+        assertEquals(100, Levels.maxLevel(0));
+        assertEquals(110, Levels.maxLevel(2));
+        assertEquals(99 + 104, Levels.levelsKeptByPrestiges(2), "the levels both prestiges took");
+        for (int level = 2; level <= 130; level++) {
+            assertEquals(level, Levels.virtualLevelFor(Levels.xpAt(level)), "where " + level + " starts");
+            assertEquals(level - 1, Levels.virtualLevelFor(Levels.xpAt(level) - 1));
+        }
+        toMax();
+        player.prestige(mine(primary));
+        ticks(1);
+        assertEquals(1, player.getPrestige(mine(primary)));
+        assertEquals(105, player.maxLevel(mine(primary)));
+        player.send(new Intent.Admin("5", List.of(primary.name, String.valueOf(Levels.xpAt(103)))));
+        ticks(1);
+        assertEquals(103, player.getLevel(mine(primary)), "past 100 now");
+        assertEquals(103, server.online(player.id).getLevel(primary), "the server agrees");
+        player.prestige(mine(primary));
+        ticks(1);
+        assertTrue(log.contains("Reach " + primary.name + " Lv. 105 to prestige it."), log.toString());
+        assertEquals(1, player.getPrestige(mine(primary)));
+        player.send(new Intent.Admin("5", List.of(primary.name, String.valueOf(Levels.xpAt(110)))));
+        ticks(1);
+        assertEquals(105, player.getLevel(mine(primary)), "up to 105 at prestige 1");
+        player.prestige(mine(primary));
+        ticks(1);
+        assertEquals(2, player.getPrestige(mine(primary)));
+        assertEquals(1, player.getLevel(mine(primary)));
     }
 
     @Test

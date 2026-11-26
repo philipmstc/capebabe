@@ -247,13 +247,13 @@ public class SkillsMenu extends Menu {
         }
         Skill now = board.skills.get(index);
         if (!now.productLines.isEmpty()) {
-            tierIndex = Math.max(0, Math.min(now.productLines.get(lineIndex).recipes.size() - 1, tierIndex));
+            tierIndex = Math.max(0, Math.min(Math.max(1, player.visibleTiers(now).size()) - 1, tierIndex));
         }
         return Result.HANDLED;
     }
 
     private static boolean canPrestige(Player player, Skill skill) {
-        return skill.type != SkillType.COMBAT && player.getLevel(skill) >= Levels.MAX_LEVEL;
+        return skill.type != SkillType.COMBAT && player.getLevel(skill) >= player.maxLevel(skill);
     }
 
     public Recipe selectedRecipe(Skill skill) {
@@ -342,7 +342,7 @@ public class SkillsMenu extends Menu {
         if (selected) {
             g.enableModifiers(SGR.BOLD);
         }
-        g.putString(textX() + 2, y, String.format(Locale.ROOT, "[%3d / %d]", level, Levels.MAX_LEVEL));
+        g.putString(textX() + 2, y, String.format(Locale.ROOT, "[%3d / %d]", level, player.maxLevel(skill)));
         g.disableModifiers(SGR.BOLD);
         g.setForegroundColor(typeColor(skill.type));
         g.setCharacter(textX() + 14, y, '\u2022');
@@ -369,8 +369,8 @@ public class SkillsMenu extends Menu {
         }
         int level = player.getLevel(skill);
         long xp = player.getExperience(skill);
-        boolean max = level >= Levels.MAX_LEVEL;
-        long from = Skill.XP_PER_LEVEL[Math.max(0, level - 1)], to = max ? from : player.getExperienceToNextLevel(skill);
+        boolean max = level >= player.maxLevel(skill);
+        long from = Levels.xpAt(level), to = max ? from : player.getExperienceToNextLevel(skill);
         double fraction = max ? 1 : to <= from ? 0 : Math.max(0, Math.min(1, (double) (xp - from) / (to - from)));
         String text = max ? (skill.type == SkillType.COMBAT ? "MAX" : "MAX - p on its page to prestige") : xp + "/" + to;
         int inner = width - 2;
@@ -500,7 +500,7 @@ public class SkillsMenu extends Menu {
     }
 
     /** The tier table's header: what a craft makes, from which level. */
-    static final String YIELD_HEADER = "      x1     x2    x3";
+    static final String YIELD_HEADER = "      x1    x2    x3    x4";
 
     /**
      * The skill's one product line as a table: what each craft costs (other skills' items of the same tier), then a
@@ -523,7 +523,7 @@ public class SkillsMenu extends Menu {
             g.putString(textX(), top, "none (trained by fighting)");
             return;
         }
-        List<Recipe> tiers = skill.productLines.get(0).recipes;
+        List<Recipe> tiers = player.visibleTiers(skill);   // not the prestige tiers you can't reach yet
         tierIndex = Math.max(0, Math.min(tiers.size() - 1, tierIndex));
         int y = top;
         int costsY = y;
@@ -558,11 +558,14 @@ public class SkillsMenu extends Menu {
             g.setCharacter(textX() + 2, y, marks.charAt(1));
             g.setForegroundColor(color);
             g.setCharacter(textX() + 1, y, SkillStyle.getSymbolForSkill(skill));
-            int[] at = {recipe.levelNeeded, Tiers.yieldLevel(skill.type, t, 2), Tiers.yieldLevel(skill.type, t, 3)};
-            int[] right = {8, 15, 21};
+            int[] at = {recipe.levelNeeded, Tiers.yieldLevel(skill.type, t, 2), Tiers.yieldLevel(skill.type, t, 3),
+                    Tiers.yieldLevel(skill.type, t, 4)};
+            int[] right = {8, 14, 20, 26};
             for (int col = 0; col < at.length; col++) {
-                String text = at[col] < 0 ? "-" : String.valueOf(at[col]);
-                boolean reached = at[col] >= 0 && level >= at[col];
+                // "-": out of reach as you are (past your top level, or x4 / a prestige tier without a prestige)
+                boolean possible = player.reachable(skill, at[col], col == 3 || t >= Tiers.PRESTIGE_TIER);
+                String text = possible ? String.valueOf(at[col]) : "-";
+                boolean reached = possible && level >= at[col];
                 g.setForegroundColor(reached ? TextColor.ANSI.GREEN_BRIGHT : here ? TextColor.ANSI.WHITE : TextColor.ANSI.BLACK_BRIGHT);
                 g.putString(textX() + right[col] - text.length(), y, text);
             }

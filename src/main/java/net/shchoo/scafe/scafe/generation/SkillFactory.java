@@ -23,6 +23,15 @@ public class SkillFactory {
     /** With 2 or more secondaries nothing uses, the next is a tertiary: 1 - this^(unused - 1): 50%, 75%, 88%... */
     private static final double TERTIARY_FOR_UNUSED_SECONDARIES = 0.5;
 
+    /** Fewer than 1 primary per this many secondaries + tertiaries, and the next skill is always a primary. */
+    static final int NON_PRIMARIES_PER_PRIMARY = 5;
+
+    /** Checked before the dead-branch fills, so a world short of primaries gets one first. */
+    static boolean tooFewPrimaries(Collection<Skill> crafting) {
+        long primaries = crafting.stream().filter(s -> s.type == PRIMARY).count();
+        return primaries * NON_PRIMARIES_PER_PRIMARY < crafting.size() - primaries;
+    }
+
     static class WeightedSkillTypeChoice {
         SkillType type;
         double weight;
@@ -113,6 +122,9 @@ public class SkillFactory {
 
     public static Skill createRandomSkill(WorldContent world, Random rng) {
         List<Skill> crafting = world.craftingSkills();
+        if (tooFewPrimaries(crafting)) {
+            return createSkill(world, rng, world.nextSkillName(), PRIMARY);
+        }
         boolean unusedPrimary = crafting.stream().anyMatch(s -> s.type == PRIMARY && ProductLineFactory.unused(s));
         if (crafting.size() >= 2 && unusedPrimary && rng.nextDouble() < SECONDARY_FOR_UNUSED_PRIMARY) {
             return createSkill(world, rng, world.nextSkillName(), SECONDARY);

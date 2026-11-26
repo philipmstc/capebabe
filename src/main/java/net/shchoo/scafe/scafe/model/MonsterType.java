@@ -20,6 +20,8 @@ public class MonsterType {
     public final int roamRadius;
     /** Ticks per step when it moves (players take 1). */
     public final int moveTicks;
+    /** Which biome it lives in ({@link Biomes}): it only spawns there. 0 is the first town's. */
+    public final int biome;
     /** Already dropped (so gone for good), in the order they were found. */
     public final List<Drop> drops = new ArrayList<>();
 
@@ -28,6 +30,12 @@ public class MonsterType {
 
     public MonsterType(int id, String name, int level, int maxHp, int maxHit, int colorIndex, char symbol,
                        int roamRadius, int moveTicks) {
+        this(id, name, level, maxHp, maxHit, colorIndex, symbol, roamRadius, moveTicks, 0);
+    }
+
+    public MonsterType(int id, String name, int level, int maxHp, int maxHit, int colorIndex, char symbol,
+                       int roamRadius, int moveTicks, int biome) {
+        this.biome = biome;
         this.id = id;
         this.name = name;
         this.level = level;

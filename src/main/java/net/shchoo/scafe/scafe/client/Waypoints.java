@@ -43,7 +43,9 @@ public class Waypoints {
         }
         Node node = player.nearestNode(recipe);
         if (node == null) {
-            GameLog.say("No known node makes " + recipe.product.name + " yet.");
+            Node using = player.usingNode();
+            GameLog.say((using != null && using.recipe.equals(recipe) ? "No other node makes " : "No known node makes ")
+                    + recipe.product.name + " yet.");
             return;
         }
         nodes.add(node);

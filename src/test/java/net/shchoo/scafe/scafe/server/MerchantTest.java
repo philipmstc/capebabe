@@ -66,7 +66,8 @@ class MerchantTest {
     }
 
     private void prestige() {
-        player.send(new Intent.Admin("5", List.of(skill.name, String.valueOf(Skill.XP_PER_LEVEL[Levels.MAX_LEVEL - 1]))));
+        // to the skill's top level (100, 5 more a prestige)
+        player.send(new Intent.Admin("5", List.of(skill.name, String.valueOf(Levels.xpAt(player.maxLevel(player.content.skill(skill.id)))))));
         tick();
         player.prestige(player.content.skill(skill.id));
         tick();
@@ -178,8 +179,10 @@ class MerchantTest {
         atTheMerchant();
         player.perform();
         tick();
-        assertFalse(player.merchantMenuOpen);
-        assertTrue(log.contains("The ant waves its antennae: not open for business yet."));
+        assertFalse(log.contains("The ant waves its antennae: not open for business yet."), "q's fine: swapping is for anyone");
+        player.trade(player.content.product(base().id), 5);
+        tick();
+        assertTrue(log.contains("The ant waves its antennae: not open for business yet."), "prestige trades wait till it knows you");
         alice.metMerchant = true;
         player.trade(player.content.product(base().id), 5);
         tick();

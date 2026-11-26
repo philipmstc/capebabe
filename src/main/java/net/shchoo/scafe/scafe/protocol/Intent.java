@@ -18,10 +18,20 @@ public sealed interface Intent {
      * Bump whenever an Intent or Event changes shape (fields added/renamed, types added), so a client and server
      * from different builds refuse each other with a clear message instead of misbehaving.
      */
-    int PROTOCOL_VERSION = 33;
+    int PROTOCOL_VERSION = 36;
 
     /** Step 1 of joining: who you are. Answered with LoginAccepted or LoginRefused. */
-    record Login(int protocolVersion, String name, String password) implements Intent {}
+    /**
+     * Instead of a password, {@code token} (from {@link Event.Remembered}) logs in; {@code remember}: send back a token
+     * for next time, once you're in.
+     */
+    record Login(int protocolVersion, String name, String password, String token, boolean remember) implements Intent {
+        public Login(int protocolVersion, String name, String password) {
+            this(protocolVersion, name, password, null, false);
+        }
+    }
+    /** Log Out on this device: the token it was remembered with stops working. */
+    record Forget(String token) implements Intent {}
     /** Step 2: the world's password (null if LoginAccepted said none is needed). Answered with Welcome or LoginRefused. */
     record EnterWorld(String worldPassword) implements Intent {}
     /**
@@ -105,6 +115,8 @@ public sealed interface Intent {
     record SharePosition() implements Intent {}
     /** At the Merch Ant: this many of a prestige item for 1 + its prestige of the plain one each. */
     record Trade(int productId, int count) implements Intent {}
+    /** At a town's Merch Ant (anyone): 2 x this item, {@code count} times, each for 1 of the ant's skill, same tier ({@link net.shchoo.scafe.scafe.model.Merchants}). */
+    record Swap(int productId, int count) implements Intent {}
     /** Say something to everyone in the world. */
     record Chat(String text) implements Intent {}
     /** Debug / world-building commands (the 1 / 2 / 3 keys). */

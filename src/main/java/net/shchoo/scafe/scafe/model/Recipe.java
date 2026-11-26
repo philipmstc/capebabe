@@ -47,6 +47,11 @@ public class Recipe {
         return level >= levelNeeded;
     }
 
+    /** Can be made at {@code level} with {@code prestige} in its skill: the level, and a prestige for the tiers past T4 ({@link Tiers}). */
+    public boolean unlocked(int level, int prestige) {
+        return levelMet(level) && Tiers.prestigeMet(Tiers.of(this), prestige);
+    }
+
     @Override
     public boolean equals(Object o) {
         return o instanceof Recipe other && other.id == id;

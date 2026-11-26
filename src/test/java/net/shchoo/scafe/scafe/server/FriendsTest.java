@@ -76,7 +76,7 @@ class FriendsTest {
         Event.FriendInfo info = lastAbout(aliceHeard, "bob");
         assertTrue(info.online());
         assertEquals(bobC.position(), info.position());
-        assertEquals(1, info.combatLevel());
+        assertEquals(10, info.combatLevel(), "combat starts at 10");
         assertEquals(server.world.content.skills.size(), info.totalLevel(), "Lv. 1 in everything");
         assertEquals(1, info.levels().get(server.world.content.craftingSkills().get(0).id));
         assertFalse(bobC.friends.contains("alice"), "one way");

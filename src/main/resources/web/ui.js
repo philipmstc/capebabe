@@ -7,7 +7,9 @@ import { tierMarks, short } from './content.js';
 import { ARROWS, DIRS, skillHue } from './game.js';
 import { PICTURE } from './tutorial.js';
 import { MapView, edgeTowards, BOARD_WIDTH, BOARD_HEIGHT } from './mapview.js';
-import { skillSprite, monsterSprite } from './sprites.js';
+import { skillSprite, monsterSprite, skillSeed } from './sprites.js';
+import { refresh as refreshSound, craft as craftSound, slice as sliceSound } from './sound.js';
+import { refreshMusic } from './music.js';
 
 const R = (x, y, w, h) => ({ x, y, w, h, right: x + w - 1, bottom: y + h - 1 });
 const LEFT_WIDTH = 24, HEADER_ROW = 1, HEADER_GAP = 1;
@@ -62,6 +64,7 @@ export class UI {
     this.monsters = { index: 0 };
     this.popup = null;             // { title, color, options: [{ label, note, action }], x, y, index }
     this.chat = null;              // the line being typed, or null
+    this.ask = null;               // while the typed line answers a question instead: { label, done(text) }
     this.chatTo = null;            // who it's a private message to, if anyone
     this.friendView = null;        // the friend whose skills the Friends tab is showing
     this.using = null;             // an item picked to use on a node
@@ -76,7 +79,7 @@ export class UI {
     this.clicks = clicks;
     this.icons = [];
     this.topIcons = [];
-    if (this.chat == null) this.chatTo = null;
+    if (this.chat == null) { this.chatTo = null; this.ask = null; }
     this.bars = [];
     this.lineMaps = [];
     this.invGrid = null;
@@ -159,22 +162,17 @@ export class UI {
   drawPhone(b, t) {
     const game = this.game, cols = this.cols, rows = this.rows;
     this.sideways = cols >= rows * 2;
-    if (this.sideways) {
-      if (!this.sheet || this.sheet === 'INVENTORY') this.sheet = 'SKILLS';
-    } else if (!this.sheet || game.bankOpen || game.merchantOpen) this.sheet = game.bankOpen || game.merchantOpen ? 'INVENTORY' : this.sheet || 'INVENTORY';
+    // the bank and the Merch Ant need your inventory beside them: its sheet, while they're open
+    if (!this.sheet || game.bankOpen || game.merchantOpen) this.sheet = game.bankOpen || game.merchantOpen ? 'INVENTORY' : this.sheet || 'INVENTORY';
     const bar = this.bottomBar(b);
     const top = 1, height = rows - top - bar;
     let map, menu;
     if (this.sideways) {
-      // sideways: inventory and equipment, the map, the menu (as narrow as reads well, so the map gets the rest)
-      const left = 16, rest = cols - left;   // the inventory three compact cells wide
-      let mapWidth = rest - Math.max(30, Math.min(40, Math.floor(rest * 0.42)));
+      // sideways: the map, then the menu (as narrow as reads well, so the map gets the rest); the inventory is one of
+      // the menu's sheets, like upright
+      let mapWidth = cols - Math.max(30, Math.min(40, Math.floor(cols * 0.42)));
       if (mapWidth % 2 === 0) mapWidth--;
-      const grid = R(0, top, left, height - 4);
-      this.inventory(b, grid, true);
-      b.fg = 'BLACK_BRIGHT'; b.put(grid.x + 1, grid.y, 'Inventory');
-      this.equipment(b, R(0, grid.bottom + 1, left, 4));
-      map = R(left, top, mapWidth, height);
+      map = R(0, top, mapWidth, height);
       menu = R(map.right + 1, top, cols - map.right - 1, height);
     } else {
       // upright: the menu on top, the map under it
@@ -196,12 +194,12 @@ export class UI {
    */
   xpBar(skill) {
     const game = this.game, c = game.content, level = game.level(skill), goal = game.goals.get(skill.id);
-    const table = game.meta.xpPerLevel, start = table[Math.max(0, level - 1)];
+    const off = game.levelOffset(skill), start = c.xpAt(level - off);
     if (goal && goal.level > level) {
       const passed = c.milestones(skill.type).filter(l => l <= level).pop();
-      return { from: passed ? table[Math.max(0, passed - 1)] : 0, to: c.xpToFinish(goal.level - 1) };
+      return { from: passed ? c.xpAt(passed) : 0, to: c.xpToFinish(goal.level - 1) };
     }
-    return { from: start, to: level >= c.maxLevel ? start : c.xpToFinish(level) };
+    return { from: start, to: level >= game.maxLevel(skill) ? start : c.xpToFinish(level - off) };
   }
 
   phoneHeader(p) {
@@ -238,8 +236,9 @@ export class UI {
 
   /** The tab buttons along the bottom, wrapping onto more rows if they must; returns how many rows they took. */
   bottomBar(p) {
-    const buttons = [...(this.sideways ? [] : [['INVENTORY', 'Inventory']]), ['SKILLS', 'Skills'], ['MONSTERS', 'Monsters'], ['STATS', 'Stats'],
-      ['SETTINGS', 'Settings'], ['FRIENDS', 'Friends'], ['MAP', 'Map'], ['LOG', 'Log'], ['CHAT', 'Chat'], ['LOGOUT', 'Log Out']];
+    const buttons = [['INVENTORY', 'Inventory'], ['SKILLS', 'Skills'], ['MONSTERS', 'Monsters'], ['STATS', 'Stats'],
+      ['SETTINGS', 'Settings'], ['FRIENDS', 'Friends'], ['MAP', 'Map'], ['LOG', 'Log'], ['CHAT', 'Chat'],
+      ...(this.otherWorlds().length ? [['WORLDS', 'Worlds']] : []), ['LOGOUT', 'Log Out']];
     const lines = [[]];
     let x = 0;
     for (const button of buttons) {
@@ -253,7 +252,7 @@ export class UI {
       const y = first + i;
       for (const { button: [id, label], x: bx } of line) {
         const open = this.sheet === id;
-        p.fg = id === 'CHAT' ? 'CYAN_BRIGHT' : id === 'LOGOUT' ? 'RED_BRIGHT' : open ? 'DEFAULT' : 'WHITE';
+        p.fg = id === 'CHAT' ? 'CYAN_BRIGHT' : id === 'LOGOUT' ? 'RED_BRIGHT' : id === 'WORLDS' ? 'GREEN_BRIGHT' : open ? 'DEFAULT' : 'WHITE';
         p.bg = open ? 'BLACK_BRIGHT' : null; p.bold = open;
         p.put(bx, y, ' ' + label + ' ');
         p.bg = null; p.bold = false;
@@ -261,6 +260,7 @@ export class UI {
           if (id === 'CHAT') this.chat = '';
           else if (id === 'LOGOUT') this.openPopup('Log out?', 'WHITE_BRIGHT', [
             { label: 'Yes, log out', action: () => this.logout() }], bx, y - 5);
+          else if (id === 'WORLDS') this.openWorlds(bx, y - 3 - this.otherWorlds().length);
           else {
             if (id === 'SKILLS' && this.sheet === 'SKILLS') this.skillsHome();
             this.sheet = id;
@@ -279,6 +279,14 @@ export class UI {
       return;
     }
     if (this.sheet !== 'INVENTORY') return this.rightPanel(p, r, this.sheet);
+    if (this.sideways) {
+      // the narrow menu: the grid the menu's width, your equipment under it
+      const grid = R(r.x, r.y, r.w, r.h - 4);
+      this.inventory(p, grid);
+      p.fg = 'BLACK_BRIGHT'; p.put(grid.x + 2, grid.y, 'Inventory');
+      this.equipment(p, R(r.x, grid.bottom + 1, r.w, 4));
+      return;
+    }
     // the grid on the left, the picked item and your equipment beside it
     const grid = R(r.x, r.y, LEFT_WIDTH, r.h);
     this.inventory(p, grid);
@@ -377,6 +385,10 @@ export class UI {
     p.put(NAME_X, 0, pad(game.name, 24)); p.bold = false;
     p.fg = 'YELLOW_BRIGHT'; p.put(NAME_X + 24, 0, (' [Total Lv. ' + game.totalLevel() + ']').padEnd(16));
     this.hpBar(p, HP_X);
+    if (this.otherWorlds().length) {
+      p.fg = 'GREEN_BRIGHT'; p.put(COLS - 16, 1, 'Worlds');
+      this.clicks.option(BASE, COLS - 16, 1, 6, 1, () => this.openWorlds(COLS - 30, 2));
+    }
     p.fg = 'RED_BRIGHT'; p.put(COLS - 8, 1, 'Log Out');
     this.clicks.option(BASE, COLS - 8, 1, 7, 1, () => this.openPopup('Log out?', 'WHITE_BRIGHT', [
       { label: 'Yes, log out', action: () => this.logout() }], COLS - 30, 2));
@@ -409,6 +421,14 @@ export class UI {
   skillIcon(x, y, skill) {
     this.icon(x, y, skillSprite(this.game.worldName, skill, this.game.skillColor(skill), this.game.skillColor(skill, true)));
     return true;
+  }
+
+  /** A skill's picture that plays its sound when clicked: what making something with it sounds like (a hit, for combat). */
+  skillSoundIcon(x, y, skill) {
+    this.skillIcon(x, y, skill);
+    this.clicks.option(BASE, x, y, 2, 1, () => {
+      if (skill.type === 'COMBAT') sliceSound(); else craftSound(skillSeed(this.game.worldName, skill));
+    });
   }
 
   monsterIcon(x, y, type) {
@@ -584,14 +604,22 @@ export class UI {
     b.fg = 'DEFAULT'; b.rect(r);
     const where = '(' + game.x + ',' + game.y + ')' + (game.running ? ' run' : '');
     b.fg = 'BLACK_BRIGHT'; b.put(r.x + 2, r.y, where);
+    let x = r.x + 2 + where.length;
     if (game.blessing) {
-      b.fg = 'WHITE_BRIGHT';
-      b.put(r.x + 2 + where.length, r.y, ' blessed ' + (game.blessingStrength > 1 ? 'x' + game.blessingStrength + ' ' : '') + game.blessingLeft);
+      const blessed = ' blessed ' + (game.blessingStrength > 1 ? 'x' + game.blessingStrength + ' ' : '') + game.blessingLeft;
+      b.fg = 'WHITE_BRIGHT'; b.put(x, r.y, blessed);
+      x += blessed.length;
     }
-    if (game.content.combatSkill()) {
-      const hp = 'hp ' + game.hp + '/' + game.maxHp;
+    const hp = game.content.combatSkill() ? 'hp ' + game.hp + '/' + game.maxHp : '';
+    if (hp) {
       b.fg = game.hp * 3 <= game.maxHp ? 'RED_BRIGHT' : 'GREEN';
       b.put(r.right - 1 - hp.length, r.y, hp);
+    }
+    // a phone has no tile details: the node you're on or facing, how much is left and who's on it, up here
+    const node = this.phone ? game.usingNode() || game.content.nodesAt.get(game.ahead.x + ',' + game.ahead.y) : null;
+    if (node) {
+      const room = r.right - 2 - (hp ? hp.length + 1 : 0) - (x + 1);
+      if (room >= 8) { b.fg = game.status(node).depleted ? 'RED' : 'DEFAULT'; b.put(x + 1, r.y, fit(this.nodeStatus(node), room)); }
     }
     // home (where you last made something, else the origin) and waypoints, when off screen
     const home = game.lastActionAt || { x: 0, y: 0 };
@@ -659,7 +687,8 @@ export class UI {
       const cost = node.recipe.components.length ? node.recipe.components.map(k => k.count + ' x ' + k.product.name).join(', ') : null;
       this.openPopup(name, game.nodeColor(node), [
         { label: 'Craft ' + name + (made > 1 ? ' (x' + made + ')' : ''), note: cost, action: () => game.craft(tile.x, tile.y, false) },
-        { label: 'AFK ' + name, action: () => game.craft(tile.x, tile.y, true) }, walk], cx + 2, cy - 1);
+        { label: 'AFK ' + name, action: () => game.craft(tile.x, tile.y, true) }, walk,
+        { label: this.nodeStatus(node), color: 'BLACK_BRIGHT' }], cx + 2, cy - 1);
     } else if (tile.x === game.x && tile.y === game.y) {
       this.openPopup(game.name + '  Total Lv. ' + game.totalLevel() + '  Combat Lv. ' + game.combatLevel(), game.playerColor(game.colorIndex), [
         { label: 'Broadcast position', action: () => game.broadcastPosition() }], cx + 2, cy - 1);
@@ -668,6 +697,16 @@ export class UI {
     } else {
       game.walkTo(tile.x, tile.y);
     }
+  }
+
+  /** A node's state in a few words: "3/10 left  2/4 using" ("empty" while it respawns; unlimited ones say neither). */
+  nodeStatus(node) {
+    const game = this.game, status = game.status(node), parts = [];
+    if (node.maxCharges !== 0) parts.push(status.depleted ? 'empty' : status.charges + '/' + node.maxCharges + ' left');
+    const capacity = node.capacity === 0 ? 0 : node.capacity + game.capacityBonus;
+    if (capacity !== 0 || status.users > 0) parts.push(status.users + (capacity === 0 ? '' : '/' + capacity) + ' using');
+    if (status.uses) parts.push('used ' + short(status.uses));
+    return parts.join('  ') || 'unlimited';
   }
 
   // ---- the right-hand panel: the selected tab -----------------------------------------------------------------
@@ -780,7 +819,7 @@ export class UI {
     this.skillIcon(textX(r), y, skill);
     const level = game.level(skill);
     p.fg = 'DEFAULT'; p.bold = selected;
-    p.put(textX(r) + 2, y, '[' + pad(level, 3) + ' / ' + game.content.maxLevel + ']');
+    p.put(textX(r) + 2, y, '[' + pad(level, 3) + ' / ' + game.maxLevel(skill) + ']');
     p.bold = false;
     p.fg = TYPE_COLOR[skill.type]; p.set(textX(r) + 14, y, '•');
     const x = textX(r) + 16;
@@ -789,8 +828,8 @@ export class UI {
     if (prestige > 0) { p.fg = 'YELLOW_BRIGHT'; p.put(x + skill.name.length, y, ' +' + prestige); }
     const barX = x + nameWidth + 1, width = textX(r) + textWidth(r) - barX;
     if (width < 4) return;
-    const c = game.content, xp = game.experience(skill), max = level >= c.maxLevel;
-    const from = game.meta.xpPerLevel[Math.max(0, level - 1)], to = max ? from : c.xpToFinish(level);
+    const c = game.content, xp = game.experience(skill), max = level >= game.maxLevel(skill);
+    const off = game.levelOffset(skill), from = c.xpAt(level - off), to = max ? from : c.xpToFinish(level - off);
     const fraction = max ? 1 : to <= from ? 0 : Math.max(0, Math.min(1, (xp - from) / (to - from)));
     let text = max ? (skill.type === 'COMBAT' ? 'MAX' : 'MAX - p on its page to prestige') : xp + '/' + to;
     const inner = width - 2;
@@ -869,7 +908,7 @@ export class UI {
     skills.slice(s.friendTop, s.friendTop + rows).forEach((skill, i) => {
       const y = firstRow(r) + 2 + i, prestige = friend.prestige[skill.id] || 0;
       this.skillIcon(textX(r), y, skill);
-      p.fg = 'DEFAULT'; p.put(textX(r) + 3, y, '[' + pad(friend.levels[skill.id] || 1, 3) + ' / ' + c.maxLevel + ']');
+      p.fg = 'DEFAULT'; p.put(textX(r) + 3, y, '[' + pad(friend.levels[skill.id] || 1, 3) + ' / ' + c.maxLevelAt(prestige) + ']');
       p.fg = TYPE_COLOR[skill.type]; p.set(textX(r) + 15, y, '\u2022');
       p.fg = 'DEFAULT'; p.put(textX(r) + 17, y, skill.name);
       if (prestige > 0) { p.fg = 'YELLOW_BRIGHT'; p.put(textX(r) + 17 + skill.name.length, y, ' +' + prestige); }
@@ -923,7 +962,7 @@ export class UI {
         if (i >= skills.length) break;
         const skill = skills[i], x = left + col * stepX, y = r.y + 1 + row * stepY;
         this.skillIcon(x + 3, y, skill);
-        const level = game.level(skill), max = level >= c.maxLevel;
+        const level = game.level(skill), max = level >= game.maxLevel(skill);
         // its type's bullet (green primary, blue secondary, red tertiary, white combat), then its level
         const label = max ? 'MAX' : 'Lv. ' + level;
         const gap = label.length + 2 <= cellWidth ? ' ' : '';
@@ -931,8 +970,8 @@ export class UI {
         p.fg = TYPE_COLOR[skill.type]; p.set(lx, y + 1, '•');
         p.fg = game.getPrestige(skill) > 0 ? 'YELLOW_BRIGHT' : 'DEFAULT';
         p.put(lx + 1 + gap.length, y + 1, label);
-        const xp = game.experience(skill), from = game.meta.xpPerLevel[Math.max(0, level - 1)];
-        const to = max ? from : c.xpToFinish(level);
+        const off = game.levelOffset(skill), xp = game.experience(skill), from = c.xpAt(level - off);
+        const to = max ? from : c.xpToFinish(level - off);
         this.bars.push({ x, y: y + 2, w: cellWidth, fraction: max ? 1 : to <= from ? 0 : Math.max(0, Math.min(1, (xp - from) / (to - from))) });
         this.clicks.option(BASE, x, y, cellWidth, 3, (button, cx) => {
           s.index = i;
@@ -957,7 +996,7 @@ export class UI {
     const unlock = recipes.find(rc => rc.levelNeeded === level);
     if (unlock) return { product: unlock.product, text: unlock.product.name + ' unlocks' };
     for (const rc of recipes) {
-      for (const times of [2, 3]) {
+      for (const times of c.yieldSteps()) {
         if (c.yieldLevel(skill.type, rc.tier, times) === level) return { product: rc.product, text: rc.product.name + ' x' + times };
       }
     }
@@ -968,7 +1007,8 @@ export class UI {
   skillPage(p, r, skill) {
     const game = this.game, c = game.content, s = this.skills;
     let y = firstRow(r);
-    this.skillRow(p, r, skill, y++, this.nameWidth(), true);
+    this.skillRow(p, r, skill, y, this.nameWidth(), true);
+    this.skillSoundIcon(textX(r), y++, skill);
     const origin = c.origins.get(skill.id);
     p.fg = TYPE_COLOR[skill.type]; p.put(textX(r), y, skill.type);
     p.fg = 'BLACK_BRIGHT';
@@ -990,7 +1030,7 @@ export class UI {
     if (!skill.line) {
       p.fg = 'BLACK_BRIGHT'; p.put(textX(r), y, 'none (trained by fighting)');
     } else {
-      const tiers = skill.line.recipes;
+      const tiers = game.visibleTiers(skill);   // not the prestige tiers you can't reach yet
       s.tier = Math.max(0, Math.min(tiers.length - 1, s.tier));
       const picked = tiers[s.tier];
       // - Each costs 2 x skill3, 1 x skill5 of same tier
@@ -1033,7 +1073,8 @@ export class UI {
         });
       }
       y++;
-      p.fg = 'BLACK_BRIGHT'; p.put(textX(r), y++, '      x1     x2    x3');
+      // x4 (and the tiers past T4) need a prestige as well as the level
+      p.fg = 'BLACK_BRIGHT'; p.put(textX(r), y++, '      x1    x2    x3    x4');
       const color = game.skillColor(skill);
       for (let tt = 0; tt < tiers.length && y < hintRow(r) - 2; tt++, y++) {
         const recipe = tiers[tt], here = tt === s.tier;
@@ -1044,16 +1085,18 @@ export class UI {
         p.fg = waypoint ? color : dim(color);
         p.set(textX(r), y, marks[0]); p.set(textX(r) + 3, y, marks[1]);
         this.skillIcon(textX(r) + 1, y, skill);
-        const at = [recipe.levelNeeded, c.yieldLevel(skill.type, tt, 2), c.yieldLevel(skill.type, tt, 3)];
-        [8, 15, 21].forEach((rightX, col) => {
-          const text = at[col] < 0 ? '-' : String(at[col]);
-          const reached = at[col] >= 0 && level >= at[col];
+        const at = [recipe.levelNeeded, c.yieldLevel(skill.type, tt, 2), c.yieldLevel(skill.type, tt, 3), c.yieldLevel(skill.type, tt, 4)];
+        [8, 14, 20, 26].forEach((rightX, col) => {
+          // "-": out of reach as you are (past your top level, or x4 / a prestige tier without a prestige)
+          const possible = game.reachable(skill, at[col], col === 3 || tt >= (c.meta.prestigeTier || 99));
+          const text = possible ? String(at[col]) : '-';
+          const reached = possible && level >= at[col];
           p.fg = reached ? 'GREEN_BRIGHT' : here ? 'WHITE' : 'BLACK_BRIGHT';
           p.put(textX(r) + rightX - text.length, y, text);
         });
         p.bold = false;
         const rowY = y;
-        this.clicks.option(BASE, textX(r), y, Math.min(textWidth(r), 26), 1, (button, cx) => {
+        this.clicks.option(BASE, textX(r), y, Math.min(textWidth(r), 28), 1, (button, cx) => {
           s.tier = tt;
           if (button === 0) { game.toggleWaypoint(recipe); return; }
           const options = [{ label: waypoint ? 'Clear waypoint' : 'Set waypoint', action: () => game.toggleWaypoint(recipe) }];
@@ -1075,9 +1118,9 @@ export class UI {
     this.skillPageButtons(p, r, false);
   }
 
-  /** At Lv. 100 a crafting skill can start over, its items worth more (GameCharacter.prestige). */
+  /** At its top level (100, 5 more a prestige) a crafting skill can start over, its items worth more (GameCharacter.prestige). */
   canPrestige(skill) {
-    return skill.type !== 'COMBAT' && this.game.level(skill) >= this.game.content.maxLevel;
+    return skill.type !== 'COMBAT' && this.game.level(skill) >= this.game.maxLevel(skill);
   }
 
   /** "Prestige skill3? Back to Lv. 1, its items get more valuable" -- Yes / Cancel. */
@@ -1117,13 +1160,13 @@ export class UI {
     const x0 = textX(r), right = x0 + textWidth(r);
     let y = firstRow(r);
     const color = game.skillColor(skill);
-    this.skillIcon(x0, y, skill);
+    this.skillSoundIcon(x0, y, skill);
     const xp = comma(game.lifetimeExperience(skill)) + ' xp';
     p.fg = color; p.bold = true; p.put(x0 + 3, y, fit(skill.name, Math.max(1, textWidth(r) - 4 - xp.length))); p.bold = false;
     p.fg = game.getPrestige(skill) > 0 ? 'YELLOW_BRIGHT' : 'BLACK_BRIGHT'; p.put(right - xp.length, y++, xp);
     const type = skill.type[0] + skill.type.slice(1).toLowerCase();
     p.fg = TYPE_COLOR[skill.type]; p.put(x0, y, type);
-    const lv = 'Lv. ' + game.level(skill) + ' / ' + c.maxLevel;
+    const lv = 'Lv. ' + game.level(skill) + ' / ' + game.maxLevel(skill);
     p.fg = 'WHITE'; p.put(right - lv.length, y++, lv);
     if (this.canPrestige(skill)) {
       p.fg = 'YELLOW_BRIGHT'; p.put(x0, y, fit(this.phone ? '[tap] prestige: revert to Lv. 1?' : '[p] prestige: revert to Lv. 1?', textWidth(r)));
@@ -1209,9 +1252,18 @@ export class UI {
     }
     const srcRows = sources.map((_, i) => ty - (sources.length - 1) + 2 * i);
     const tops = [ty, ...srcRows, ...first.map(u => u.row - (u.other ? 1 : 0)), ...(deep ? second.map(w => w.row - (w.other ? 1 : 0)) : [])];
-    const shift = y + 1 - Math.min(...tops);
-    const at = v => v + shift;
     const graphEnd = hintRow(r) - 3;   // under it, always room for Find nearest
+    // too tall to fit: it scrolls (wheel, or a finger dragged on it), back to the top for each skill
+    const allRows = [...tops, ...first.map(u => u.row), ...(deep ? second.map(w => w.row) : [])];
+    const span = Math.max(...allRows) - Math.min(...tops) + 1, visible = Math.max(1, graphEnd - y - 1);
+    if (s.graphSkill !== skill) { s.graphSkill = skill; s.graphTop = 0; }
+    s.graphTop = Math.max(0, Math.min(s.graphTop || 0, span - visible));
+    const shift = y + 1 - Math.min(...tops) - s.graphTop;
+    const at = v => v + shift;
+    if (span > visible) {
+      this.clicks.addScroll(BASE, r.x, y + 1, r.w, visible, step => { s.graphTop = (s.graphTop || 0) + step; });
+      scrollbar(p, r.x + r.w - 1, y, y + 1 + visible, s.graphTop, visible, span);
+    }
     const clip = (gx, gy) => gy > y && gy < graphEnd && gx + 1 < right;
     const gIcon = (gx, gy, o) => { if (o && clip(gx, gy)) icon(gx, gy, o); };
     const paths = [], marks = [];
@@ -1268,8 +1320,8 @@ export class UI {
     let findY = Math.min(lowest + 2, graphEnd);
     if (!sources.length && findY + 2 <= graphEnd) { p.fg = 'BLACK_BRIGHT'; p.put(x0, findY, 'raw: costs nothing'); findY += 2; }
     // a waypoint to the nearest node of each tier, without going into Details
-    p.fg = 'DEFAULT'; p.put(x0, findY, 'Find nearest:');
-    skill.line.recipes.forEach((recipe, tier) => {
+    p.fg = 'DEFAULT'; p.put(x0, findY, game.waypointMode === 'popular' ? 'Find most used:' : 'Find nearest:');
+    game.visibleTiers(skill).forEach((recipe, tier) => {
       const fx = x0 + tier * 5, waypoint = game.hasWaypoint(recipe), marks = waypoint ? '[]' : tierMarks(tier);
       p.fg = waypoint ? color : dim(color);
       p.set(fx, findY + 1, marks[0]); p.set(fx + 3, findY + 1, marks[1]);
@@ -1399,6 +1451,31 @@ export class UI {
     option('Compact chat', on(game.compactChat), () => { game.compactChat = !game.compactChat; this.saveSettings(); });
     option('Light mode', on(game.lightMode), () => { game.lightMode = !game.lightMode; this.saveSettings(); });
     option('Skills as', this.skillsAsGrid() ? 'grid' : 'list', () => { game.skillGrid = !this.skillsAsGrid(); this.saveSettings(); });
+    option('Waypoints', game.waypointMode === 'popular' ? 'most used' : 'nearest', () => {
+      game.waypointMode = game.waypointMode === 'popular' ? 'nearest' : 'popular'; this.saveSettings();
+    });
+    option('Sound', on(game.soundOn), () => { game.soundOn = !game.soundOn; refreshSound(); this.saveSettings(); });
+    // 20% .. 100%, then round again
+    option('Volume', Math.round(game.volume * 100) + '%', () => {
+      game.volume = game.volume >= 0.99 ? 0.2 : Math.round(game.volume * 5 + 1) / 5;
+      game.soundOn = true; refreshSound(); this.saveSettings();
+    }, game.soundOn ? 'WHITE_BRIGHT' : 'BLACK_BRIGHT');
+    option('Music', on(game.musicOn), () => { game.musicOn = !game.musicOn; refreshMusic(); game.updateMusic(true); this.saveSettings(); });
+    // 10% .. 100%, then round again (it starts at 30%, under the effects)
+    option('Music volume', Math.round(game.musicVolume * 100) + '%', () => {
+      game.musicVolume = game.musicVolume >= 0.99 ? 0.1 : Math.round(game.musicVolume * 10 + 1) / 10;
+      game.musicOn = true; refreshMusic(); game.updateMusic(true); this.saveSettings();
+    }, game.musicOn ? 'WHITE_BRIGHT' : 'BLACK_BRIGHT');
+    // nearest town's, then each town's in turn
+    const tracks = game.tracks(), keys = ['nearest', ...tracks.map(t => t.key)];
+    const current = game.currentTrack(), room = Math.max(4, textWidth(r) - 22);
+    const trackLabel = game.musicTrack === 'nearest' || !tracks.some(t => t.key === game.musicTrack)
+      ? 'nearest: ' + (current ? current.name : '-') : current.name + (current.town ? ' (tation' + current.town.index + ')' : '');
+    option('Track', fit(trackLabel, room), () => {
+      const at = Math.max(0, keys.indexOf(game.musicTrack));
+      game.musicTrack = keys[(at + 1) % keys.length];
+      game.musicOn = true; refreshMusic(); game.updateMusic(); this.saveSettings();
+    }, game.musicOn ? 'WHITE_BRIGHT' : 'BLACK_BRIGHT');
     if (this.phone && document.fullscreenEnabled) {
       option('Full screen', on(!!document.fullscreenElement), () => {
         if (document.fullscreenElement) document.exitFullscreen();
@@ -1416,7 +1493,9 @@ export class UI {
     const game = this.game;
     try {
       localStorage.setItem('capebabe.settings', JSON.stringify({
-        showProductTiers: game.showProductTiers, itemSort: game.itemSort, compactChat: game.compactChat, lightMode: game.lightMode, skillGrid: game.skillGrid, skillSort: game.skillSort }));
+        showProductTiers: game.showProductTiers, itemSort: game.itemSort, compactChat: game.compactChat, lightMode: game.lightMode, skillGrid: game.skillGrid, skillSort: game.skillSort,
+        soundOn: game.soundOn, volume: game.volume, musicOn: game.musicOn, musicVolume: game.musicVolume, musicTrack: game.musicTrack,
+        bankX: game.bankX, waypointMode: game.waypointMode }));
     } catch (e) { /* private window: just for this visit */ }
   }
 
@@ -1425,6 +1504,7 @@ export class UI {
       const saved = JSON.parse(localStorage.getItem('capebabe.settings') || '{}');
       Object.assign(this.game, saved);
     } catch (e) { /* nothing saved */ }
+    refreshSound();
   }
 
   // ---- the message log and chat (MessageLogView) ----------------------------------------------------------------
@@ -1467,7 +1547,7 @@ export class UI {
     if (this.chat != null) {
       p.fg = 'WHITE_BRIGHT';
       const shownText = fit(this.chat, width - 4);
-      p.put(r.x + 1, y, (this.chatTo ? 'to ' + this.chatTo + '> ' : '> ') + shownText + (Math.floor(performance.now() / 500) % 2 ? '_' : ' '));
+      p.put(r.x + 1, y, (this.ask ? this.ask.label + ' ' : this.chatTo ? 'to ' + this.chatTo + '> ' : '> ') + shownText + (Math.floor(performance.now() / 500) % 2 ? '_' : ' '));
     } else {
       p.fg = 'BLACK_BRIGHT'; p.put(r.x + 1, y, '[/] chat  (/ again for a command, e.g. //1)');
       this.clicks.option(BASE, r.x + 1, y, 8, 1, () => { this.chat = ''; });
@@ -1518,6 +1598,7 @@ export class UI {
     if (node.maxCharges !== 0) lines.push(status.depleted ? '  empty -- respawning' : '  ' + status.charges + '/' + node.maxCharges + ' left');
     const capacity = node.capacity === 0 ? 0 : node.capacity + game.capacityBonus;
     if (capacity !== 0 || status.users > 0) lines.push('  in use: ' + status.users + (capacity === 0 ? '' : '/' + capacity));
+    if (status.uses) lines.push('  used ' + comma(status.uses) + ' times');
     const locked = game.lockedFor(node);
     if (locked) lines.push(game.tried.has(node.id) ? '  locked -- g to add goal' : '  locked');
     p.fg = 'DEFAULT';
@@ -1550,6 +1631,17 @@ export class UI {
   }
 
   // ---- popups (PopupMenu) ---------------------------------------------------------------------------------------
+  /** The lobby's other running worlds (main.js; none when this page isn't under a lobby). */
+  otherWorlds() {
+    return this.worlds ? this.worlds() : [];
+  }
+
+  /** Switch world: the other running worlds, each a click away (a remembered login goes straight in there). */
+  openWorlds(x, y) {
+    this.openPopup('Switch world', 'WHITE_BRIGHT', this.otherWorlds().map(world => ({
+      label: world.name, color: 'GREEN_BRIGHT', action: () => this.switchWorld(world) })), x, y);
+  }
+
   openPopup(title, color, options, x, y, index = 0) {
     this.popup = { title, color, options: [...options, { label: 'Cancel', color: 'BLACK_BRIGHT' }], x, y, index };
   }
@@ -1602,11 +1694,19 @@ export class UI {
     p.fg = 'YELLOW_BRIGHT'; p.bold = true; p.put(r.x + 2, r.y, 'Bank'); p.bold = false;
     if (game.bankBusy()) { p.fg = 'YELLOW'; p.put(r.x + 7, r.y, ' moving... '); }
     this.clicks.add(MODAL, r.x, r.y, r.w, r.h, () => {});
-    // a stack (as many as one of yours holds), 10 stacks, or all of it -- each no more than there is
+    // 1, your X (the last amount typed, remembered: game.bankX), X... (type a new one), a stack (as many as one of
+    // yours holds), 10 stacks, or all of it -- each no more than there is
     const moving = (verb, product, have) => {
-      const stack = game.stackSize(product), move = verb === 'Deposit' ? game.deposit : game.withdraw;
-      return [['Stack', stack], ['10 Stacks', 10 * stack], ['All', have]].map(([label, n]) =>
-        ({ label: verb + ' ' + label, action: () => move.call(game, product, Math.min(n, have)) }));
+      const stack = game.stackSize(product), move = n => (verb === 'Deposit' ? game.deposit : game.withdraw).call(game, product, Math.min(n, have));
+      const x = game.bankX;
+      return [
+        { label: verb + ' 1', action: () => move(1) },
+        ...(x && x !== 1 ? [{ label: verb + ' ' + x, action: () => move(x) }] : []),
+        { label: verb + ' X...', action: () => this.askNumber(verb + ' how many?', n => {
+          game.bankX = n; this.saveSettings(); move(n);
+        }) },
+        ...[['Stack', stack], ['10 Stacks', 10 * stack], ['All', have]].map(([label, n]) => ({ label: verb + ' ' + label, action: () => move(n) })),
+      ];
     };
     this.iconsOnTop = true;   // over the window, not under it
     const slots = game.slots(game.bank).map(s => ({ product: s.product, count: game.bank.get(s.product) }))
@@ -1625,7 +1725,7 @@ export class UI {
         p.bg = 'BLACK';
         this.cell(p, xs[c], ys[rr], slot.product, short(slot.count), BANK_CELL_WIDTH, false);
         this.clicks.option(MODAL, xs[c], ys[rr], BANK_CELL_WIDTH, 2, (button) => {
-          if (button === 0) moving('Withdraw', slot.product, slot.count)[0].action();
+          if (button === 0) game.withdraw(slot.product, Math.min(game.stackSize(slot.product), slot.count));
           else this.openPopup(slot.product.name, game.itemColor(slot.product), moving('Withdraw', slot.product, slot.count), xs[c] + BANK_CELL_WIDTH, ys[rr]);
         });
       }
@@ -1636,6 +1736,11 @@ export class UI {
     p.put(r.x + 2, r.bottom, slots.length + ' items');
     const hints = ['[click] take a stack / store all', '[right] how many' + (this.phone ? '' : '  [Esc] close')];
     hints.forEach((h, k) => p.put(r.x + 2, r.bottom - hints.length + k, fit(this.hint(h), r.w - 4)));
+    if (this.ask) {
+      const y = r.bottom - 1;
+      p.fg = 'WHITE_BRIGHT'; p.fill(r.x + 1, y, r.w - 2, 1);
+      p.put(r.x + 2, y, fit(this.ask.label + ' ' + this.chat + (Math.floor(performance.now() / 500) % 2 ? '_' : ' ') + '  [Enter] ok  [Esc] cancel', r.w - 4));
+    }
     this.clicks.addScroll(MODAL, r.x, r.y, r.w, r.h, step => { this.bank.top[1] = Math.max(0, top + step); });
     // inventory cells deposit while the bank's open
     const inv = game.slots(game.inventory);
@@ -1677,6 +1782,11 @@ export class UI {
 
   /** The stations, and where you can ride from the one you're at (Stations.java: each has lines to its 2 nearest). */
   stationWindow(p) {
+    this.iconsOnTop = true;   // over the window, not under it
+    try { this.stationWindowIn(p); } finally { this.iconsOnTop = false; }
+  }
+
+  stationWindowIn(p) {
     const game = this.game, c = game.content;
     const close = () => { game.stationOpen = false; };
     const line = c.buildings.filter(b => b.kind === 'STATION');
@@ -1699,11 +1809,7 @@ export class UI {
       join(piece[best.i], piece[best.j]);
     }
     // towns (Stations.towns): each bank's nearest station, within 40 either axis; town to town is a line, free
-    const towns = new Set(c.buildings.filter(b => b.kind === 'BANK').map(bank => {
-      const near = line.map(b => ({ b, d: (platform(b).x - bank.x) ** 2 + (platform(b).y - bank.y) ** 2 }))
-        .sort((p, q) => p.d - q.d || line.indexOf(p.b) - line.indexOf(q.b))[0];
-      return near && Math.max(Math.abs(platform(near.b).x - bank.x), Math.abs(platform(near.b).y - bank.y)) <= 40 ? near.b : null;
-    }).filter(Boolean));
+    const towns = new Set(game.towns().map(town => town.station));
     const betweenTowns = (a, b) => a !== b && towns.has(a) && towns.has(b);
     const connected = (a, b) => a !== b && (neighbours(a).includes(b) || neighbours(b).includes(a) || betweenTowns(a, b)
       || bridges.some(pair => pair.includes(a) && pair.includes(b)));
@@ -1763,7 +1869,30 @@ export class UI {
       }
       return { tickets: used, missing };
     };
-    const describe = trip => trip.fares.size ? [...trip.fares].map(([skill, n]) => n + ' x ' + skill.name).join(' + ') : 'free';
+    // fares like mana costs: a skill's picture once for each item it needs ("1 x #, 2 x %" is "# % %"), not names --
+    // a phone has no room for "1 x skill 11 + 2 x skill 7 + ...". More than MANA_MAX of one skill: "#x5". Drawn on
+    // row y from x up to (not past) right; "~" where the rest don't fit.
+    const MANA_MAX = 4;
+    const fareIcons = (x, fares, fg, right) => {
+      if (!fares.size) { p.fg = fg; p.put(x, y, fit('free', Math.max(0, right - x))); return x + 5; }
+      const more = () => { if (x < right) { p.fg = fg; p.put(x, y, '~'); } return x + 1; };
+      for (const [skill, n] of fares) {
+        if (n > MANA_MAX) {
+          const count = 'x' + n;
+          if (x + 2 + count.length > right) return more();
+          this.skillIcon(x, y, skill);
+          p.fg = fg; p.put(x + 2, y, count);
+          x += 3 + count.length;
+          continue;
+        }
+        for (let i = 0; i < n; i++) {
+          if (x + 2 > right) return more();
+          this.skillIcon(x, y, skill);
+          x += 3;
+        }
+      }
+      return x;
+    };
     // a ticket to anywhere: one item of every skill that makes things, out of the bank (Stations.ticketPrice)
     const ticketSkills = c.craftingSkills().filter(skill => skill.line && skill.line.recipes.length);
     const canBuy = ticketSkills.length ? Math.min(...ticketSkills.map(skill => held(skill, game.bank))) : 0;
@@ -1816,9 +1945,11 @@ export class UI {
       const listTop = y;
       affordable.slice(s.top, s.top + visible).forEach(({ b, trip }) => {
         const pay = payment(trip), stops = trip.stops.length, first = trip.fares.keys().next().value;
-        const label = ('tation' + line.indexOf(b)).padEnd(9) + (stops + (stops > 1 ? ' stops' : ' stop')).padEnd(8)
-          + describe(trip) + (pay.tickets ? ' (' + pay.tickets + ' ticket' + (pay.tickets > 1 ? 's' : '') + ')' : '');
-        text('  ' + label, first ? game.skillColor(first) : 'DEFAULT');
+        const fg = first ? game.skillColor(first) : 'DEFAULT', right = r.x + r.w - 2;
+        const label = '  ' + ('tation' + line.indexOf(b)).padEnd(9) + (stops + (stops > 1 ? ' stops' : ' stop')).padEnd(8);
+        text(label, fg);
+        const x = fareIcons(r.x + 2 + label.length, trip.fares, fg, right);
+        if (pay.tickets) text(' (' + pay.tickets + ' ticket' + (pay.tickets > 1 ? 's' : '') + ')', fg, x, Math.max(0, right - x));
         this.clicks.option(MODAL, r.x + 2, y, width, 1, () => { game.ride(b.id); close(); });
         y++;
       });
@@ -1830,11 +1961,16 @@ export class UI {
         if (!trip) {
           text('tation' + index + ": you're here", 'YELLOW_BRIGHT');
         } else {
-          const pay = payment(trip), stops = trip.stops.length;
-          text('tation' + index + ': ' + stops + (stops > 1 ? ' stops, ' : ' stop, ') + describe(trip), 'WHITE_BRIGHT');
+          const pay = payment(trip), stops = trip.stops.length, right = r.x + r.w - 2;
+          const head = 'tation' + index + ': ' + stops + (stops > 1 ? ' stops ' : ' stop ');
+          text(head, 'WHITE_BRIGHT');
+          fareIcons(r.x + 2 + head.length, trip.fares, 'WHITE_BRIGHT', right);
           y++;
           if (pay.missing.size) {
-            text('  short ' + [...pay.missing].map(([skill, n]) => n + ' x ' + skill.name).join(', ') + ' (or a ticket each)', 'RED_BRIGHT');
+            text('  short ', 'RED_BRIGHT');
+            const x = fareIcons(r.x + 10, pay.missing, 'RED_BRIGHT', right);
+            const tail = ' (or a ticket each)';
+            if (x + tail.length <= right) text(tail, 'RED_BRIGHT', x, tail.length);
           } else {
             button(r.x + 4, '[ride' + (pay.tickets ? ', using ' + pay.tickets + ' ticket' + (pay.tickets > 1 ? 's' : '') : '') + ']',
               () => { game.ride(s.picked.id); close(); });
@@ -2138,12 +2274,18 @@ export class UI {
    * The Merch Ant: "I crave prestige..." and two boxes, empty until you pick a prestige item from your inventory --
    * then what you'd give (all of it) ==> what you'd get (1 + its prestige of the plain one each), and Trade.
    */
+  /**
+   * The Merch Ant: swaps 2 of any one item for 1 of its town's skill's item of the same tier (anyone); and, once it
+   * knows you, trades prestige items for their plain ones (a prestige item picked then goes to that).
+   */
   merchantWindow(p) {
     const game = this.game;
     if (!this.merchant) this.merchant = { item: null, note: null };
     const m = this.merchant;
     const close = () => { game.merchantOpen = false; };
     if (m.item && !(game.inventory.get(m.item) > 0)) m.item = null;
+    const offer = game.merchantAt ? game.merchantOffer(game.merchantAt) : null;
+    if (!(m.item && m.item.prestige > 0 && game.metMerchant)) return this.swapWindow(p, offer, close);
     const M = this.map.rect, width = Math.min(34, M.w - 2), height = Math.min(M.h - 2, 13);
     const r = R(M.x + ((M.w - width) >> 1), M.y + 1, width, height);
     this.clicks.addClickOff(MODAL, close);
@@ -2191,8 +2333,8 @@ export class UI {
           if (!slot) continue;
           this.clicks.option(MODAL, xs[c], ys[rr], iw, 2, (button) => {
             const item = slot.product;
-            if (!(item.prestige > 0)) { m.note = 'Only prestige items, please.'; return; }
             m.item = item; m.note = null;
+            if (!(item.prestige > 0)) return;   // the swap window takes it from here
             if (button === 0) return;
             const held = game.inventory.get(item) || 0, stack = game.stackSize(item);
             this.openPopup(item.name, game.itemColor(item), [['Trade Stack', stack], ['Trade 10 Stacks', 10 * stack], ['Trade All', held]]
@@ -2204,10 +2346,96 @@ export class UI {
     p.bg = null;
   }
 
+  /** The Merch Ant's swap: pick an item in your inventory, then Swap 1 / X... / All (pairs of it, each for one back). */
+  swapWindow(p, offer, close) {
+    const game = this.game, m = this.merchant;
+    const M = this.map.rect, width = Math.min(36, M.w - 2), height = Math.min(M.h - 2, 14);
+    const r = R(M.x + ((M.w - width) >> 1), M.y + 1, width, height);
+    this.clicks.addClickOff(MODAL, close);
+    p.bg = 'BLACK'; p.fg = 'DEFAULT';
+    p.fill(r.x, r.y, r.w, r.h);
+    p.rect(r);
+    p.fg = 'YELLOW_BRIGHT'; p.bold = true; p.put(r.x + 2, r.y, 'Merch Ant'); p.bold = false;
+    this.clicks.add(MODAL, r.x, r.y, r.w, r.h, () => {});
+    this.iconsOnTop = true;   // over the window, not under it
+    if (!offer) {
+      p.fg = 'WHITE'; p.put(r.x + 2, r.y + 2, fit('"Nothing to swap yet."', r.w - 4));
+    } else {
+      p.fg = 'WHITE'; p.put(r.x + 2, r.y + 2, fit('"2 of anything for 1 of', r.w - 4));
+      this.skillIcon(r.x + 2, r.y + 3, offer);
+      p.fg = game.skillColor(offer); p.put(r.x + 5, r.y + 3, fit(offer.name, r.w - 7 - 11));
+      p.fg = 'WHITE'; p.put(r.x + 5 + Math.min(offer.name.length, r.w - 18), r.y + 3, ', same tier"');
+    }
+    const back = offer && m.item ? game.swapFor(offer, m.item) : null;
+    const have = m.item ? game.inventory.get(m.item) || 0 : 0, pairs = Math.floor(have / 2);
+    const count = n => String(n).length <= 6 ? String(n) : short(n);
+    const box = (x, item, n) => {
+      p.fg = 'BLACK_BRIGHT'; p.rect(R(x, r.y + 5, 8, 4));
+      if (!item) return;
+      this.symbol(p, x + 1, r.y + 6, item);
+      p.fg = 'WHITE'; p.put(x + 7 - count(n).length, r.y + 7, count(n));
+    };
+    const x0 = r.x + ((r.w - 23) >> 1);
+    box(x0, m.item, back ? pairs * 2 : have);
+    p.fg = 'DEFAULT'; p.put(x0 + 10, r.y + 6, '==>');
+    box(x0 + 15, back, pairs);
+    this.iconsOnTop = false;
+    const y = r.y + 11;
+    if (back && pairs > 0) {
+      let x = r.x + 2;
+      const button = (label, action) => {
+        p.fg = 'GREEN_BRIGHT'; p.bold = true; p.put(x, y, label); p.bold = false;
+        this.clicks.option(MODAL, x, y, label.length, 1, action);
+        x += label.length + 1;
+      };
+      const item = m.item;
+      button('[Swap 1]', () => game.swap(item, 1));
+      button('[X...]', () => this.askNumber('Swap how many?', n => { game.bankX = n; this.saveSettings(); game.swap(item, n); }));
+      button('[All]', () => game.swap(item, pairs));
+    } else {
+      p.fg = 'BLACK_BRIGHT';
+      const note = !m.item ? (m.note || this.hint('[click] an item in your inventory'))
+        : !back ? (offer && game.content.madeBy(m.item) && game.content.madeBy(m.item).skill === offer ? 'That is ' + offer.name + ' already.' : 'Only items made by a skill, please.')
+        : 'Bring at least 2 of it.';
+      wrap(note, r.w - 4).slice(0, 2).forEach((line, i) => p.put(r.x + 2, r.y + 10 + i, line));
+    }
+    if (this.ask) {
+      p.fg = 'WHITE_BRIGHT'; p.fill(r.x + 1, y + 1, r.w - 2, 1);
+      p.put(r.x + 2, y + 1, fit(this.ask.label + ' ' + this.chat + (Math.floor(performance.now() / 500) % 2 ? '_' : ' '), r.w - 4));
+    } else if (game.metMerchant) {
+      p.fg = 'BLACK_BRIGHT'; p.put(r.x + 2, y + 1, fit('(prestige items: their own trade)', r.w - 10));
+    }
+    p.fg = 'BLACK_BRIGHT'; p.put(r.right - 7, y, 'Close');
+    this.clicks.option(MODAL, r.right - 7, y, 5, 1, close);
+    // inventory cells pick what to swap while the ant's open
+    if (this.invGrid) {
+      const inv = game.slots(game.inventory), { r: ir, xs, ys, width: iw } = this.invGrid;
+      this.clicks.add(MODAL, ir.x, ir.y, ir.w, ir.h, () => {});
+      for (let rr = 0; rr < ys.length; rr++) {
+        for (let c = 0; c < xs.length; c++) {
+          const slot = inv[(this.inv.top + rr) * xs.length + c];
+          if (!slot) continue;
+          this.clicks.option(MODAL, xs[c], ys[rr], iw, 2, () => { m.item = slot.product; m.note = null; });
+        }
+      }
+    }
+    p.bg = null;
+  }
+
+  /**
+   * Asks for a number on the typed line (the phone shows its number pad), e.g. "Withdraw how many?"; {@code done(n)}
+   * gets it once Enter's pressed, if it's a whole number over 0. Esc (or clicking away) cancels.
+   */
+  askNumber(label, done) {
+    this.chat = '';
+    this.ask = { label, numeric: true, done: text => { const n = parseInt(text.replace(/[^0-9]/g, ''), 10); if (n > 0) done(n); } };
+  }
+
   /** Enter on the chat line: "/1 ..." runs an admin command, anything else is said to everyone. */
   sendChat() {
-    const text = (this.chat || '').trim(), to = this.chatTo;
-    this.chat = null;
+    const text = (this.chat || '').trim(), to = this.chatTo, ask = this.ask;
+    this.chat = null; this.ask = null;
+    if (ask) { ask.done(text); return; }
     if (to) { if (text) this.game.whisper(to, text); return; }
     if (text.startsWith('/')) {
       const [command, ...args] = text.slice(1).split(/\s+/);

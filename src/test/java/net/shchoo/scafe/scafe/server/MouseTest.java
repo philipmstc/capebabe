@@ -257,7 +257,7 @@ class MouseTest {
         tick();
         Position at = player.others.get(bob.id).position();
         clickTile(Clicks.Button.RIGHT, at);
-        assertEquals("bob (Lv 1)", map.popup().title());
+        assertEquals("bob (Lv 10)", map.popup().title());
         assertEquals(List.of("Trade", "Fight", "Friend", "Walk here", "Cancel"), map.popup().labels());
         clickText(Clicks.Button.LEFT, "Trade");
         assertNull(map.popup(), "not there yet: just closes");
@@ -267,12 +267,12 @@ class MouseTest {
         b.training = new Combat.Training(b.position(), b.facing, Long.MAX_VALUE);
         tick();
         clickTile(Clicks.Button.RIGHT, player.others.get(bob.id).position());
-        assertEquals("bob (Lv 1) AFK", map.popup().title());
+        assertEquals("bob (Lv 10) AFK", map.popup().title());
         clickText(Clicks.Button.LEFT, "Cancel");
         server.online(bob.id).training = null;
         tick();
         clickTile(Clicks.Button.RIGHT, player.others.get(bob.id).position());
-        assertEquals("bob (Lv 1)", map.popup().title());
+        assertEquals("bob (Lv 10)", map.popup().title());
     }
 
     @Test
@@ -352,7 +352,7 @@ class MouseTest {
         clickText(Clicks.Button.LEFT, raw.skill.name);
         SkillsMenu skills = (SkillsMenu) tabs.selected();
         assertTrue(skills.skillOpen(), "a row opens its page");
-        int[] lv = find("x1     x2    x3");
+        int[] lv = find("x1    x2    x3    x4");
         lv[1]++;
         assertTrue(board.clicks.click(Clicks.Button.LEFT, lv[0] + 3, lv[1]));
         assertTrue(player.waypoints.has(player.content.recipe(raw.id)), "waypoint");

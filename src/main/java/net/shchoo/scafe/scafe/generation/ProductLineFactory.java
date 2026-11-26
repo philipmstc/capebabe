@@ -17,7 +17,8 @@ import java.util.*;
  */
 public class ProductLineFactory {
     private static final int[] DEFAULT_LEVEL_NEEDED_BY_TIER = Tiers.LEVEL_NEEDED;
-    private static final int[] DEFAULT_XP_GAINED_BY_TIER = {200, 300, 400, 500, 750};
+    /** XP a craft of each tier gives (before its components' extra); the prestige tiers carry on the climb. */
+    private static final int[] DEFAULT_XP_GAINED_BY_TIER = {200, 300, 400, 500, 750, 1000, 1300};
     /** Chances of a crafted line having 1, 2 or 3 different inputs. */
     private static final double[] INPUT_COUNT_WEIGHTS = {0.45, 0.40, 0.15};
     /** Chances of needing 1, 2 or 3 of an input. */
@@ -42,6 +43,31 @@ public class ProductLineFactory {
                 DEFAULT_LEVEL_NEEDED_BY_TIER[tier],
                 xp,
                 components);
+    }
+
+    /**
+     * Gives an older line its missing tiers (up to {@link Tiers#LEVEL_NEEDED}'s), each made from the same inputs as
+     * its first tier, at the new tier: the inputs' lines must have theirs already ({@link WorldGenerator#extendTiers}).
+     */
+    static void extend(WorldContent world, ProductLine line) {
+        if (line.recipes.isEmpty() || line.recipes.size() >= DEFAULT_LEVEL_NEEDED_BY_TIER.length) {
+            return;
+        }
+        Recipe first = line.recipes.get(0);
+        String productName = first.product.name.replaceAll("-0$", "");
+        for (int tier = line.recipes.size(); tier < DEFAULT_LEVEL_NEEDED_BY_TIER.length; tier++) {
+            Map<Product, Integer> components = new LinkedHashMap<>();
+            for (Map.Entry<Product, Integer> input : first.components.entrySet()) {
+                Recipe made = world.madeBy(input.getKey());
+                ProductLine from = made == null ? null : made.skill.productLines.stream()
+                        .filter(l -> l.recipes.contains(made)).findFirst().orElse(null);
+                if (from == null || from.recipes.size() <= tier) {
+                    return;   // its input has no such tier: leave the line as it is
+                }
+                components.put(from.recipes.get(tier).product, input.getValue());
+            }
+            line.recipes.add(createRecipe(world, line.skill, productName, tier, components));
+        }
     }
 
     public static ProductLine createPrimaryProductLine(WorldContent world, Skill skill, String productName) {
@@ -151,7 +177,7 @@ public class ProductLineFactory {
     }
 
     /** Nothing's made from this skill's items yet: a dead end in the recipe graph. */
-    static boolean unused(Skill skill) {
+    public static boolean unused(Skill skill) {
         return skill.productLines.stream().allMatch(line -> usage(line) == 0);
     }
 

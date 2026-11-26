@@ -61,9 +61,14 @@ function seedName(skill) {
   return skill.name.replace(/^skill (\d+)$/, 'skill$1');
 }
 
+/** What a skill's picture (and its crafting sound, sound.js) is worked out from. */
+export function skillSeed(world, skill) {
+  return world + '/skill/' + skill.id + '/' + seedName(skill);
+}
+
 export function skillSprite(world, skill, bright, dark) {
   return picture(['skill', world, skill.id, seedName(skill), bright, dark].join('/'), SIZE, set => {
-    let pattern = bits(world + '/skill/' + skill.id + '/' + seedName(skill), 15);
+    let pattern = bits(skillSeed(world, skill), 15);
     if (pattern.filter(Boolean).length < 4) pattern = pattern.map(b => 1 - b);
     for (let y = 0; y < SIZE; y++) {
       for (let x = 0; x < SIZE; x++) {

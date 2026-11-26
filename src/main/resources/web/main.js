@@ -6,6 +6,8 @@ import { Game } from './game.js';
 import { UI } from './ui.js';
 import { Tutorial } from './tutorial.js';
 import { drawSprite, pixelScale } from './sprites.js';
+import { stopTrain } from './sound.js';
+import { stopMusic } from './music.js';
 
 const metaReady = fetch('meta.json').then(r => r.json());
 const $ = id => document.getElementById(id);
@@ -29,10 +31,31 @@ const send = (type, data = {}) => {
 };
 
 // ---- logging in --------------------------------------------------------------------------------------------------
+// "Remember me": the server hands back a token (Event.Remembered) that logs this device in instead of the password,
+// kept here (never the password). All the lobby's worlds share one address and one accounts.db, so one remembered
+// login works in each. Log Out forgets it, here and on the server.
+const SAVED_LOGIN = 'capebabe.login';
+function savedLogin() {
+  try { const saved = JSON.parse(localStorage.getItem(SAVED_LOGIN) || 'null'); return saved && saved.name && saved.token ? saved : null; }
+  catch (e) { return null; }
+}
+function saveLogin(name, token) { try { localStorage.setItem(SAVED_LOGIN, JSON.stringify({ name, token })); } catch (e) { /* just this visit */ } }
+function forgetLogin() { try { localStorage.removeItem(SAVED_LOGIN); } catch (e) { /* nothing saved */ } }
+/** The saved token, if it's for the name in the box: then the password can be left empty. */
+function tokenFor(name) { const saved = savedLogin(); return saved && saved.name === name ? saved.token : null; }
+function savedHint() {
+  const has = !!tokenFor($('name').value.trim());
+  $('password').required = !has;
+  $('password').placeholder = has ? 'remembered on this device' : '';
+}
+$('name').addEventListener('input', savedHint);
+
 $('login-form').addEventListener('submit', e => {
   e.preventDefault();
   $('error').textContent = 'Connecting...';
-  connect($('name').value.trim(), $('password').value, $('world-password').value, false);
+  const name = $('name').value.trim(), password = $('password').value;
+  connect(name, password, $('world-password').value, false,
+    { token: password ? null : tokenFor(name), remember: $('remember').checked });
 });
 
 $('tutorial-link').addEventListener('click', e => {
@@ -47,7 +70,7 @@ $('tutorial-link').addEventListener('click', e => {
  * Logs in to this server's world, or ({@code tutorial}) joins a tutorial world of your own on it (/tutorial: no
  * account, nothing kept). A new account is offered the tutorial once it's in.
  */
-async function connect(name, password, worldPassword, tutorial) {
+async function connect(name, password, worldPassword, tutorial, { token = null, remember = false } = {}) {
   const meta = await metaReady;
   if (socket) { const old = socket; socket = null; old.close(); }
   game = null; ui = null;
@@ -57,16 +80,41 @@ async function connect(name, password, worldPassword, tutorial) {
   let newAccount = false;
   ws.onopen = () => {
     if (tutorial) send('Join', { name });
-    else send('Login', { protocolVersion: meta.protocol, name, password });
+    else send('Login', { protocolVersion: meta.protocol, name, password: password || '', token, remember });
   };
   ws.onmessage = m => {
     const { type, data } = JSON.parse(m.data);
-    if (type === 'LoginAccepted') { newAccount = data.newAccount; send('EnterWorld', { worldPassword: worldPassword || null }); return; }
-    if (type === 'LoginRefused') { $('error').textContent = data.reason; return; }
+    if (type === 'LoginAccepted') {
+      newAccount = data.newAccount;
+      // logged in by the saved token with no world password typed: ask for it rather than send a wrong one
+      if (data.worldPasswordNeeded && !worldPassword) {
+        $('error').textContent = 'This world has a password: type it in to go in.';
+        $('world-password').focus();
+        ws.close();
+        return;
+      }
+      send('EnterWorld', { worldPassword: worldPassword || null });
+      return;
+    }
+    if (type === 'LoginRefused') {
+      if (token) { forgetLogin(); savedHint(); }   // the saved login's no good any more
+      $('error').textContent = data.reason;
+      return;
+    }
+    if (type === 'Remembered') { saveLogin(name, data.token); return; }
     if (type === 'Welcome') {
       game = new Game(meta, send);
-      ui = new UI(game, () => ws.close());
+      ui = new UI(game, () => {
+        // Log Out: this device forgets the login (and the server stops taking its token)
+        const saved = savedLogin();
+        if (saved) send('Forget', { token: saved.token });
+        forgetLogin();
+        savedHint();
+        ws.close();
+      });
       ui.phone = phone;
+      ui.worlds = () => otherWorlds;
+      ui.switchWorld = goToWorld;
       ui.loadSettings();
       $('login').style.display = 'none';
       $('error').textContent = '';
@@ -83,6 +131,8 @@ async function connect(name, password, worldPassword, tutorial) {
   };
   ws.onclose = () => {
     if (socket !== ws) return;
+    stopTrain();
+    stopMusic();
     const wasIn = game && game.inWorld;
     game = null; ui = null;
     $('login').style.display = 'grid';
@@ -93,6 +143,40 @@ async function connect(name, password, worldPassword, tutorial) {
 }
 
 try { $('name').value = localStorage.getItem('capebabe.name') || ''; } catch (e) { /* fine */ }
+// remembered on this device: straight in (Log Out, or a refused token, shows the form again)
+{
+  const saved = savedLogin();
+  if (saved) {
+    $('name').value = saved.name;
+    $('error').textContent = 'Logging in as ' + saved.name + '...';
+    connect(saved.name, '', null, false, { token: saved.token });
+  }
+  savedHint();
+}
+
+// ---- other worlds: under a lobby (/w/<world>/), its list of the running worlds, to switch to --------------------
+const underLobby = location.pathname.match(/^(.*\/)w\/([^/]+)\/?/);
+let otherWorlds = [];   // [{ name, path }], not this one
+function goToWorld(world) { location.href = world.path + location.search; }
+async function refreshWorlds() {
+  if (!underLobby) return;
+  try {
+    const list = await (await fetch(underLobby[1] + 'worlds.json')).json();
+    const here = underLobby[1] + 'w/' + underLobby[2] + '/';
+    otherWorlds = list.filter(world => world.path !== here && world.path !== here.slice(0, -1));
+  } catch (e) {
+    otherWorlds = [];
+  }
+  const box = $('worlds-here');
+  box.replaceChildren(...(otherWorlds.length ? [document.createTextNode('Other worlds:')] : []), ...otherWorlds.map(world => {
+    const link = document.createElement('a');
+    link.href = world.path + location.search;
+    link.textContent = world.name;
+    return link;
+  }));
+}
+refreshWorlds();
+setInterval(refreshWorlds, 30000);
 
 // ---- sizing: whole pixels a cell, about twice as tall as wide, like the terminal's ----------------------------------
 // The desktop layout is the terminal's 142 x 40, scaled to fit. A phone's grid is as many cells as fit with text
@@ -174,6 +258,8 @@ chatInput.addEventListener('keydown', e => {
 });
 /** Keeps the hidden input in step with the chat line opening and closing. */
 function syncChat() {
+  // a number asked for (the bank's X...): the phone's number pad
+  chatInput.inputMode = ui && ui.ask && ui.ask.numeric ? 'numeric' : 'text';
   if (ui && ui.chat != null) {
     if (document.activeElement !== chatInput) { chatInput.value = ui.chat; chatInput.focus(); }
   } else if (document.activeElement === chatInput) {

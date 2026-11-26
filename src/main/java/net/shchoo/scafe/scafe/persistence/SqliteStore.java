@@ -25,19 +25,31 @@ abstract class SqliteStore implements AutoCloseable {
         migrate(migrations);
     }
 
+    /**
+     * Brings the file up to the latest schema. The write lock is taken ("begin immediate") before the version is read,
+     * so two processes opening the same file at once (two worlds starting together, sharing accounts.db) can't both
+     * run the same migration: the second waits (busy_timeout), then finds it done.
+     */
     private void migrate(List<String> migrations) throws SQLException {
-        for (int i = schemaVersion(); i < migrations.size(); i++) {
-            int target = i + 1;
-            transaction(() -> {
-                try (Statement statement = connection.createStatement()) {
-                    for (String sql : migrations.get(target - 1).split(";")) {
+        if (schemaVersion() >= migrations.size()) {
+            return;
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("begin immediate");
+            try {
+                for (int i = schemaVersion(); i < migrations.size(); i++) {
+                    for (String sql : migrations.get(i).split(";")) {
                         if (!sql.isBlank()) {
                             statement.execute(sql);
                         }
                     }
-                    statement.execute("pragma user_version = " + target);
+                    statement.execute("pragma user_version = " + (i + 1));
                 }
-            });
+                statement.execute("commit");
+            } catch (SQLException | RuntimeException e) {
+                statement.execute("rollback");
+                throw e;
+            }
         }
     }
 

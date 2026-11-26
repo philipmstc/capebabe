@@ -294,7 +294,7 @@ class GameServerTest {
         alice.send(new Intent.Admin("1", List.of("1")));
         tick(alice);
         List<Recipe> recipes = alice.content.skills.get(0).productLines.get(0).recipes;
-        Recipe locked = recipes.get(recipes.size() - 1);
+        Recipe locked = recipes.get(net.shchoo.scafe.scafe.model.Tiers.PRESTIGE_TIER - 1);   // the last before the prestige tiers
         Node node = placeNodeFor(locked);
         tick(alice);
         Node mirrored = alice.content.node(node.id);

@@ -114,11 +114,11 @@ class GymTest {
         }
         int swings = 10 - alice.inventory.get(sword);
         assertTrue(swings >= 3, "a swing every " + Combat.SWING_TICKS + " ticks: " + swings);
-        // tier 1 weapon: 2, plus a quarter of combat level 1, rounded up: 3 a hit, 1 xp each
-        assertEquals(xp + 3L * swings, combatXp(), "a quarter of a fight's xp");
+        // tier 1 weapon: 2, plus a quarter of combat level 10 (it starts there), rounded up: 5 a hit, 1 xp each
+        assertEquals(xp + 5L * swings, combatXp(), "a quarter of a fight's xp");
         assertEquals(hp, alice.hp, "it never hits back");
         assertNotNull(alice.training, "and it never falls");
-        assertEquals(3L * swings, alice.stats.get(Stat.DAMAGE_DEALT), "damage dealt");
+        assertEquals(5L * swings, alice.stats.get(Stat.DAMAGE_DEALT), "damage dealt");
         assertTrue(alice.stats.get(Stat.TIME_TRAINED) >= 4 * Combat.SWING_TICKS, "time trained, a tick at a time");
         assertEquals(alice.stats.get(Stat.DAMAGE_DEALT), player.stats.get(Stat.DAMAGE_DEALT), "the client's told");
     }

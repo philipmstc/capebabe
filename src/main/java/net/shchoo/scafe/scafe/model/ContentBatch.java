@@ -55,8 +55,14 @@ public record ContentBatch(int version,
 
     public record NodeDef(int id, int x, int y, int recipeId, int capacity, int maxCharges, int respawnTicks) {}
 
+    /** {@code biome}: where it lives ({@link Biomes}; 0, the first town's, for kinds from before biomes). */
     public record MonsterDef(int id, String name, int level, int maxHp, int maxHit, int colorIndex, char symbol,
-                             int roamRadius, int moveTicks) {}
+                             int roamRadius, int moveTicks, int biome) {
+        public MonsterDef(int id, String name, int level, int maxHp, int maxHit, int colorIndex, char symbol,
+                          int roamRadius, int moveTicks) {
+            this(id, name, level, maxHp, maxHit, colorIndex, symbol, roamRadius, moveTicks, 0);
+        }
+    }
 
     /** A one-of-a-kind drop that just dropped; a monster's drops are listed (across batches) in the order found. */
     public record DropDef(int monsterId, int productId, int oneIn, String foundBy) {}

@@ -170,7 +170,7 @@ public class ChurchView extends Widget {
             case RECIPE -> {
                 for (ProductLine line : skill.productLines) {
                     for (Recipe r : line.recipes) {
-                        boolean locked = !r.levelMet(player.getLevel(skill));
+                        boolean locked = !r.unlocked(player.getLevel(skill), player.getPrestige(skill));
                         TextColor color = SkillStyle.getColorForSkill(skill);
                         rows.add(new Row(String.format("%-16s Lv. %d", r.product.name, r.levelNeeded),
                                 locked && color instanceof TextColor.ANSI ansi ? SkillStyle.dim(ansi) : color, () -> {

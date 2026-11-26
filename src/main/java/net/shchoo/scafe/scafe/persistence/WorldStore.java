@@ -232,6 +232,14 @@ public class WorldStore extends SqliteStore implements Storage {
             create table character_friend (character_id integer not null references game_character(id),
                                            ordinal integer not null, friend_name text not null,
                                            primary key (character_id, ordinal));
+            """,
+            // v28: how many times each node's been used (its popularity)
+            """
+            create table node_use (node_id integer primary key, uses integer not null);
+            """,
+            // v29: biomes (Biomes): each kind of monster's (every kind from before is the first town's, 0)
+            """
+            alter table monster_type add column biome integer not null default 0;
             """
     );
 
@@ -322,6 +330,34 @@ public class WorldStore extends SqliteStore implements Storage {
     }
 
     @Override
+    public java.util.Map<Integer, Long> loadNodeUses() throws SQLException {
+        java.util.Map<Integer, Long> uses = new java.util.HashMap<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery("select node_id, uses from node_use")) {
+            while (rs.next()) {
+                uses.put(rs.getInt(1), rs.getLong(2));
+            }
+        }
+        return uses;
+    }
+
+    @Override
+    public void saveNodeUses(java.util.Map<Integer, Long> uses) throws SQLException {
+        if (uses.isEmpty()) {
+            return;
+        }
+        transaction(() -> {
+            try (PreparedStatement ps = connection.prepareStatement("insert or replace into node_use (node_id, uses) values (?, ?)")) {
+                for (var e : uses.entrySet()) {
+                    set(ps, e.getKey(), e.getValue());
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+        });
+    }
+
+    @Override
     public void saveOracle(Oracle.Saved saved) throws SQLException {
         try (PreparedStatement ps = connection.prepareStatement(
                 "update world_meta set oracle_rolls_since = ?, oracle_rolls_per_hour = ?, oracle_base_chance = ?")) {
@@ -408,10 +444,10 @@ public class WorldStore extends SqliteStore implements Storage {
             }
         }
         try (PreparedStatement ps = connection.prepareStatement(
-                "insert into monster_type (id, content_version, ordinal, name, level, max_hp, max_hit, color_index, symbol, roam_radius, move_ticks) values (?,?,?,?,?,?,?,?,?,?,?)")) {
+                "insert into monster_type (id, content_version, ordinal, name, level, max_hp, max_hit, color_index, symbol, roam_radius, move_ticks, biome) values (?,?,?,?,?,?,?,?,?,?,?,?)")) {
             for (ContentBatch.MonsterDef d : batch.monsters()) {
                 set(ps, d.id(), v, ordinal++, d.name(), d.level(), d.maxHp(), d.maxHit(), d.colorIndex(), String.valueOf(d.symbol()),
-                        d.roamRadius(), d.moveTicks());
+                        d.roamRadius(), d.moveTicks(), d.biome());
                 ps.executeUpdate();
             }
         }
@@ -488,7 +524,7 @@ public class WorldStore extends SqliteStore implements Storage {
         all("select * from monster_type order by content_version, ordinal", rs ->
                 monsters.get(rs.getInt("content_version") - 1).add(new ContentBatch.MonsterDef(rs.getInt("id"), rs.getString("name"),
                         rs.getInt("level"), rs.getInt("max_hp"), rs.getInt("max_hit"), rs.getInt("color_index"),
-                        rs.getString("symbol").charAt(0), rs.getInt("roam_radius"), rs.getInt("move_ticks"))));
+                        rs.getString("symbol").charAt(0), rs.getInt("roam_radius"), rs.getInt("move_ticks"), rs.getInt("biome"))));
         all("select * from monster_drop order by content_version, ordinal", rs ->
                 drops.get(rs.getInt("content_version") - 1).add(new ContentBatch.DropDef(rs.getInt("monster_id"),
                         rs.getInt("product_id"), rs.getInt("one_in"), rs.getString("found_by"))));
@@ -519,6 +555,31 @@ public class WorldStore extends SqliteStore implements Storage {
     @Override
     public void setPasswordHash(String accountName, String hash) throws SQLException {
         accounts.setPasswordHash(accountName, hash);
+    }
+
+    @Override
+    public void saveWorldTotal(String accountName, String worldName, int totalLevel) throws SQLException {
+        accounts.saveWorldTotal(accountName, worldName, totalLevel);
+    }
+
+    @Override
+    public long otherWorldsTotal(String accountName, String worldName) throws SQLException {
+        return accounts.otherWorldsTotal(accountName, worldName);
+    }
+
+    @Override
+    public void saveLoginToken(String accountName, String tokenHash, long expiresAt) throws SQLException {
+        accounts.saveLoginToken(accountName, tokenHash, expiresAt);
+    }
+
+    @Override
+    public String loginTokenAccount(String tokenHash, long now, long newExpiresAt) throws SQLException {
+        return accounts.loginTokenAccount(tokenHash, now, newExpiresAt);
+    }
+
+    @Override
+    public void forgetLoginToken(String accountName, String tokenHash) throws SQLException {
+        accounts.forgetLoginToken(accountName, tokenHash);
     }
 
     @Override

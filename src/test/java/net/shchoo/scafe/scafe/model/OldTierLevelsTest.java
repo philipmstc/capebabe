@@ -16,7 +16,7 @@ class OldTierLevelsTest {
         java.util.Map<Integer, Integer> tierInLine = new java.util.HashMap<>();
         for (ContentBatch.RecipeDef r : batch.recipes()) {
             int tier = tierInLine.merge(r.productLineId(), 1, Integer::sum) - 1;
-            recipes.add(new ContentBatch.RecipeDef(r.id(), r.productLineId(), r.productId(), old[tier], r.expGained(), r.components()));
+            recipes.add(new ContentBatch.RecipeDef(r.id(), r.productLineId(), r.productId(), tier < old.length ? old[tier] : r.levelNeeded(), r.expGained(), r.components()));
         }
         ContentBatch saved = new ContentBatch(batch.version(), batch.skills(), batch.products(), batch.productLines(),
                 recipes, batch.nodes(), batch.monsters(), batch.drops(), batch.buildings(), batch.origin());

@@ -1,5 +1,7 @@
 package net.shchoo.scafe.scafe.generation;
 
+import net.shchoo.scafe.scafe.model.ProductLine;
+import net.shchoo.scafe.scafe.model.Tiers;
 import net.shchoo.scafe.scafe.model.Building;
 import net.shchoo.scafe.scafe.model.DamageColor;
 import net.shchoo.scafe.scafe.model.ContentBatch;
@@ -42,7 +44,23 @@ public final class WorldGenerator {
 
     /** A node for a random recipe. Capacity / charges use {@link Node#UNLIMITED} for "no limit". */
     public static ContentBatch newNode(World world, Position at, int capacity, int maxCharges, int respawnTicks) {
-        return newNode(world, at, capacity, maxCharges, respawnTicks, recipe -> 1);
+        return newNode(world, at, capacity, maxCharges, respawnTicks, recipe -> Tiers.discoverable(recipe) ? 1 : 0);
+    }
+
+    /**
+     * Every product line made before it had {@link Tiers#LEVEL_NEEDED}'s tiers gets the rest (the prestige tiers),
+     * primaries first since crafted lines' new tiers are made from their inputs' new tiers. Empty if there's none.
+     */
+    public static ContentBatch extendTiers(World world) {
+        return generate(world, (content, rng) -> {
+            List<Skill> skills = new java.util.ArrayList<>(content.craftingSkills());
+            skills.sort(java.util.Comparator.comparingInt(s -> s.type.ordinal()));
+            for (Skill skill : skills) {
+                for (ProductLine line : skill.productLines) {
+                    ProductLineFactory.extend(content, line);
+                }
+            }
+        });
     }
 
     /** Like {@link #newNode(World, Position, int, int, int)}, picking recipes in proportion to {@code weight}. */
@@ -73,12 +91,21 @@ public final class WorldGenerator {
 
     /** A new kind of monster, a bit tougher than the last. The first one also brings the combat skill. */
     public static ContentBatch newMonsterType(World world) {
+        return newMonsterType(world, 0);
+    }
+
+    /**
+     * A new kind of monster for {@code biome} ({@link net.shchoo.scafe.scafe.model.Biomes}), a bit tougher than that
+     * biome's last: each biome's kinds start over from Lv. 1-3. Names and letters count every biome's.
+     */
+    public static ContentBatch newMonsterType(World world, int biome) {
         return generate(world, (content, rng) -> {
             if (content.combatSkill() == null) {
                 content.addSkill(new Skill(content.allocateId(), "combat", SkillType.COMBAT, content.skills.size(), 'x'));
             }
             int n = content.monsters.size();
-            int level = 1 + 4 * n + rng.nextInt(3);
+            int inBiome = (int) content.monsters.stream().filter(m -> m.biome == biome).count();
+            int level = 1 + 4 * inBiome + rng.nextInt(3);
             int maxHp = 4 + 2 * level + rng.nextInt(3);
             int maxHit = 1 + level / 3;
             int roamRadius = 2 + rng.nextInt(4);
@@ -87,7 +114,7 @@ public final class WorldGenerator {
             int roll = rng.nextInt(10);
             int color = roll == 0 ? DamageColor.WHITE : roll == 1 ? DamageColor.BLACK : rng.nextInt(DamageColor.HUES);
             content.addMonster(new MonsterType(content.allocateId(), "monster" + n, level, maxHp, maxHit, color,
-                    MONSTER_SYMBOLS.charAt(n % MONSTER_SYMBOLS.length()), roamRadius, moveTicks));
+                    MONSTER_SYMBOLS.charAt(n % MONSTER_SYMBOLS.length()), roamRadius, moveTicks, biome));
         });
     }
 

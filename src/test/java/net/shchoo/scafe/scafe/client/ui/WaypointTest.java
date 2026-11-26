@@ -52,6 +52,7 @@ class WaypointTest {
         node(world, new Position(0, -4), target);
         node(world, new Position(0, 3), target);
         node(world, new Position(5, 0), other);
+        node(world, new Position(-20, 0), other);   // a second, further one
         east = recipes.get(2);
         northEast = recipes.get(3);
         node(world, new Position(40, 0), east);
@@ -125,6 +126,22 @@ class WaypointTest {
         assertEquals(new Position(4, 0), new Position(player.x, player.y), "blocked by the node, facing it");
         assertNull(waypointFor(other), "reached");
         assertEquals(new Position(0, 3), waypointFor(target), "the other waypoint stays");
+    }
+
+    @Test
+    void usingTheNearestNodeSetsTheWaypointToTheNextNearest() {
+        for (int i = 0; i < 5; i++) {
+            player.moveBy(1, 0);
+            tick();
+        }
+        player.send(new Intent.Perform());
+        tick();
+        assertNotNull(player.usingNode(), "using the node at (5, 0)");
+        assertEquals(new Position(5, 0), player.usingNode().position);
+
+        select(other);
+        press(KeyType.Enter);
+        assertEquals(new Position(-20, 0), waypointFor(other), "not the one you're on: the next nearest, as if it were empty");
     }
 
     @Test

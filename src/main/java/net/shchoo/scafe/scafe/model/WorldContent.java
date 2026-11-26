@@ -91,7 +91,7 @@ public class WorldContent {
         }
         for (ContentBatch.MonsterDef def : batch.monsters()) {
             MonsterType monster = new MonsterType(def.id(), def.name(), def.level(), def.maxHp(), def.maxHit(),
-                    def.colorIndex(), def.symbol(), def.roamRadius(), def.moveTicks());
+                    def.colorIndex(), def.symbol(), def.roamRadius(), def.moveTicks(), def.biome());
             monsters.add(monster);
             monstersById.put(def.id(), monster);
             seen(def.id());
@@ -296,7 +296,7 @@ public class WorldContent {
             MonsterType before = original.monstersById.get(monster.id);
             if (before == null) {
                 newMonsters.add(new ContentBatch.MonsterDef(monster.id, monster.name, monster.level, monster.maxHp,
-                        monster.maxHit, monster.colorIndex, monster.symbol, monster.roamRadius, monster.moveTicks));
+                        monster.maxHit, monster.colorIndex, monster.symbol, monster.roamRadius, monster.moveTicks, monster.biome));
             }
             for (int i = before == null ? 0 : before.drops.size(); i < monster.drops.size(); i++) {
                 MonsterType.Drop drop = monster.drops.get(i);

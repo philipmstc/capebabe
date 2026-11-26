@@ -7,7 +7,10 @@ import net.shchoo.scafe.scafe.protocol.GameClock;
 import java.util.*;
 import java.util.function.Consumer;
 
-/** Server-side runtime state of nodes: who's using them, charges left, respawn timers. Not saved. */
+/**
+ * Server-side runtime state of nodes: who's using them, charges left, respawn timers (not saved), and how many times
+ * each has been used, all told (saved: {@link #loadUses}, {@link #drainUses}).
+ */
 public class NodeStates {
 
     static class State {
@@ -31,12 +34,43 @@ public class NodeStates {
             return !depleted() && users.isEmpty() && charges == node.maxCharges;
         }
 
-        Event.NodeStatus status() {
-            return new Event.NodeStatus(node.id, charges, depleted(), users.size());
-        }
     }
 
     private final Map<Integer, State> states = new HashMap<>();
+    /** Times each node has been used (only those used at all), and which have changed since the last save. */
+    private final Map<Integer, Long> uses = new HashMap<>();
+    private final Set<Integer> usesChanged = new HashSet<>();
+
+    private Event.NodeStatus status(State state) {
+        return new Event.NodeStatus(state.node.id, state.charges, state.depleted(), state.users.size(),
+                uses.getOrDefault(state.node.id, 0L));
+    }
+
+    /** Finds a node by id (the world's content), for counts of nodes with no other state. */
+    private java.util.function.IntFunction<Node> nodeById = id -> null;
+
+    void setNodeLookup(java.util.function.IntFunction<Node> lookup) {
+        nodeById = lookup;
+    }
+
+    /** The saved counts, as the world starts. */
+    void loadUses(Map<Integer, Long> saved) {
+        uses.putAll(saved);
+    }
+
+    /** Counts changed since the last call, to save. */
+    Map<Integer, Long> drainUses() {
+        Map<Integer, Long> out = new HashMap<>();
+        for (int id : usesChanged) {
+            out.put(id, uses.get(id));
+        }
+        usesChanged.clear();
+        return out;
+    }
+
+    long uses(Node node) {
+        return uses.getOrDefault(node.id, 0L);
+    }
     private final List<State> justDepleted = new ArrayList<>();
     private final Consumer<Event> broadcast;
     /** What every node's capacity is up by just now ({@link Node#capacityBonus} of the players online). */
@@ -67,7 +101,7 @@ public class NodeStates {
     }
 
     private void changed(State state) {
-        broadcast.accept(new Event.NodeChanged(state.status()));
+        broadcast.accept(new Event.NodeChanged(status(state)));
         if (state.isDefault()) {
             states.remove(state.node.id);
         }
@@ -144,12 +178,15 @@ public class NodeStates {
         }
     }
 
-    /** One successful use. Returns true if that emptied the node. */
+    /** One successful use (counted). Returns true if that emptied the node. */
     boolean consume(Node node) {
+        uses.merge(node.id, 1L, Long::sum);
+        usesChanged.add(node.id);
+        State state = of(node);
         if (node.maxCharges == Node.UNLIMITED) {
+            changed(state);   // just the count
             return false;
         }
-        State state = of(node);
         state.charges--;
         boolean emptied = state.charges <= 0;
         if (emptied) {
@@ -181,8 +218,15 @@ public class NodeStates {
         }
     }
 
-    /** Everything that isn't in its default state, for newly joined clients. */
+    /** Everything that isn't in its default state, and every node that's been used, for newly joined clients. */
     List<Event.NodeStatus> snapshot() {
-        return states.values().stream().map(State::status).toList();
+        List<Event.NodeStatus> out = new ArrayList<>(states.values().stream().map(this::status).toList());
+        uses.forEach((id, n) -> {
+            Node node = nodeById.apply(id);
+            if (node != null && !states.containsKey(id)) {
+                out.add(new Event.NodeStatus(id, node.maxCharges, false, 0, n));
+            }
+        });
+        return out;
     }
 }

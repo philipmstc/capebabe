@@ -255,6 +255,7 @@ public class Main {
         World world = store.loadOrCreateWorld(worldId, numbered ? "world" + worldId : options.world(), new Random().nextLong());
         GameServer server = new GameServer(world, store);
         server.ensureBuildings();
+        server.ensureTiers();
         server.setWorldPassword(options.worldPassword());
         server.setAdmins(options.admins());
         server.start();

@@ -2,6 +2,7 @@ package net.shchoo.scafe.scafe.net;
 
 import net.shchoo.scafe.scafe.client.SkillStyle;
 import net.shchoo.scafe.scafe.model.Building;
+import net.shchoo.scafe.scafe.model.Levels;
 import net.shchoo.scafe.scafe.model.Product;
 import net.shchoo.scafe.scafe.model.Skill;
 import net.shchoo.scafe.scafe.model.SkillType;
@@ -224,7 +225,7 @@ public class WebServer implements AutoCloseable {
         for (SkillType type : SkillType.values()) {
             List<List<Integer>> tiers = new ArrayList<>();
             for (int tier = 0; tier < Tiers.LEVEL_NEEDED.length; tier++) {
-                tiers.add(List.of(Tiers.yieldLevel(type, tier, 2), Tiers.yieldLevel(type, tier, 3)));
+                tiers.add(List.of(Tiers.yieldLevel(type, tier, 2), Tiers.yieldLevel(type, tier, 3), Tiers.yieldLevel(type, tier, 4)));
             }
             yields.put(type.name(), tiers);
         }
@@ -238,7 +239,12 @@ public class WebServer implements AutoCloseable {
         meta.put("frameMillis", GameClock.FRAME_MILLIS);
         meta.put("buildings", buildings);
         meta.put("xpPerLevel", Skill.XP_PER_LEVEL);
+        meta.put("levelsPerPrestige", Levels.LEVELS_PER_PRESTIGE);
+        meta.put("combatHeadStart", Levels.COMBAT_HEAD_START);
         meta.put("levelNeeded", Tiers.LEVEL_NEEDED);
+        meta.put("prestigeTier", Tiers.PRESTIGE_TIER);
+        meta.put("maxYield", Tiers.MAX_YIELD);
+        meta.put("milestoneCap", Tiers.MILESTONE_CAP);
         meta.put("yieldLevels", yields);
         meta.put("baseSlots", Stacks.BASE_SLOTS);
         meta.put("maxQueuedSteps", Intent.MAX_QUEUED_STEPS);

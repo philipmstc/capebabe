@@ -201,6 +201,22 @@ export class Content {
 
   // ---- the tables ---------------------------------------------------------------------------------------------
   get maxLevel() { return this.meta.xpPerLevel.length; }
+  /** A skill's top level at {@code prestige}: 100, 105, 110... (Levels.maxLevel). */
+  maxLevelAt(prestige) { return this.maxLevel + (this.meta.levelsPerPrestige || 5) * Math.max(0, prestige); }
+  /** The levels {@code prestige} prestiges took, each from 1 to its top (Levels.levelsKeptByPrestiges). */
+  levelsKeptByPrestiges(prestige) {
+    let kept = 0;
+    for (let p = 0; p < prestige; p++) kept += this.maxLevelAt(p) - 1;
+    return kept;
+  }
+  /** The xp {@code level} starts at, past 100 too (Levels.xpAt). */
+  xpAt(level) {
+    const table = this.meta.xpPerLevel;
+    if (level <= table.length) return table[Math.max(0, level - 1)];
+    let reached = table[table.length - 1];
+    for (let l = table.length; l < level; l++) reached += Math.floor(1047 * Math.pow(2, l / 10));
+    return reached;
+  }
 
   levelFor(xp) {
     const table = this.meta.xpPerLevel;
@@ -222,45 +238,52 @@ export class Content {
     }
   }
 
-  xpToFinish(level) {
-    const table = this.meta.xpPerLevel;
-    return table[Math.min(level, table.length - 1)];
-  }
+  xpToFinish(level) { return this.xpAt(level + 1); }
 
-  /** The level {@code tier} makes {@code times} (2 or 3) a craft from, or -1. */
+  /** Most made by one craft (Tiers.MAX_YIELD): 4, the last step needing a prestige. */
+  get maxYield() { return this.meta.maxYield || 3; }
+  /** The yields a craft can step up to: 2, 3, 4. */
+  yieldSteps() { return Array.from({ length: this.maxYield - 1 }, (_, i) => i + 2); }
+
+  /** The level {@code tier} makes {@code times} (2 to maxYield) a craft from, or -1. */
   yieldLevel(type, tier, times) {
     const table = this.meta.yieldLevels[type] || this.meta.yieldLevels.PRIMARY;
-    return tier < 0 || tier >= table.length ? -1 : table[tier][times - 2];
+    return tier < 0 || tier >= table.length || table[tier][times - 2] == null ? -1 : table[tier][times - 2];
   }
 
-  yield(type, tier, level) {
+  /** How many one craft makes (Tiers.yield): four at a time needs a prestige as well as the level. */
+  yield(type, tier, level, prestige = 0) {
     let made = 1;
-    for (const times of [2, 3]) {
+    for (const times of this.yieldSteps()) {
       const at = this.yieldLevel(type, tier, times);
-      if (at >= 0 && level >= at) made++;
+      if (at >= 0 && level >= at && (times < this.maxYield || this.maxYield < 4 || prestige >= 1)) made = times;
     }
     return made;
   }
 
-  /** Every level something happens at in a skill of {@code type}, and the max (Tiers.milestones). */
+  /** Whether {@code tier} can be made with {@code prestige}, level aside (Tiers.prestigeMet: the tiers past T4 need one). */
+  prestigeMet(tier, prestige) { return tier < (this.meta.prestigeTier || 99) || prestige >= 1; }
+
+  /** Every level something happens at in a skill of {@code type}, and the max, up to the cap (Tiers.milestones). */
   milestones(type) {
     const levels = new Set(this.meta.levelNeeded.filter(l => l > 0));
     for (let t = 0; t < this.meta.levelNeeded.length; t++) {
-      for (const times of [2, 3]) {
+      for (const times of this.yieldSteps()) {
         const at = this.yieldLevel(type, t, times);
         if (at >= 0) levels.add(at);
       }
     }
     levels.add(this.maxLevel);
-    return [...levels].sort((a, b) => a - b);
+    const cap = this.meta.milestoneCap || this.maxLevel;
+    return [...levels].filter(l => l <= cap).sort((a, b) => a - b);
   }
 }
 
-// The tier marks either side of a symbol, as the map draws them: 1 ". ", 2 "..", 3 ":.", 4 "::"
+// The tier marks either side of a symbol, as the map draws them: 1 ". ", 2 "..", 3 ":.", 4 "::", then the prestige
+// tiers' three dots: 5 "⋮:", 6 "⋮⋮"
 export function tierMarks(tier) {
-  const left = tier > 2 ? ':' : tier > 0 ? '.' : ' ';
-  const right = tier > 3 ? ':' : tier > 1 ? '.' : ' ';
-  return left + right;
+  const dots = n => n >= 3 ? '⋮' : n === 2 ? ':' : n === 1 ? '.' : ' ';
+  return dots(Math.ceil(tier / 2)) + dots(Math.floor(tier / 2));
 }
 
 // Big counts in a few characters, rounded down (ShortNumbers): 999, 1.1k, 10.2k, 123k, 1.2M, ... then B and T

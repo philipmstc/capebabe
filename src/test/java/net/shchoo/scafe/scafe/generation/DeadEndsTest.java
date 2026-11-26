@@ -63,6 +63,37 @@ class DeadEndsTest {
     }
 
     @Test
+    void fewerThanOnePrimaryPerFiveOthers_theNextSkillIsAlwaysAPrimary_beforeTheDeadEndFills() {
+        Random rng = new Random(9);
+        for (int i = 0; i < 200; i++) {
+            World world = world();   // 1 primary
+            for (int s = 0; s < 6; s++) {
+                world.content.apply(WorldGenerator.newSkill(world, s < 4 ? SkillType.SECONDARY : SkillType.TERTIARY));
+            }
+            assertTrue(SkillFactory.tooFewPrimaries(world.content.craftingSkills()), "1 : 6");
+            assertEquals(SkillType.PRIMARY, SkillFactory.createRandomSkill(world.content, rng).type);
+        }
+        World atFive = world();
+        for (int s = 0; s < 5; s++) {
+            atFive.content.apply(WorldGenerator.newSkill(atFive, SkillType.SECONDARY));
+        }
+        assertFalse(SkillFactory.tooFewPrimaries(atFive.content.craftingSkills()), "1 : 5 is enough");
+    }
+
+    @Test
+    void openEnds_dontCountTowardsTheNewSkillBackoff_soTheNextSkillComesSooner() {
+        World world = world();   // 1 primary, nothing made from it
+        assertEquals(0, net.shchoo.scafe.scafe.server.Discovery.skillBackoffCount(world.content), "the lone primary is an open end");
+        world.content.apply(WorldGenerator.newSkill(world, SkillType.PRIMARY));
+        assertEquals(0, net.shchoo.scafe.scafe.server.Discovery.skillBackoffCount(world.content), "two open primaries");
+        world.content.apply(WorldGenerator.newSkill(world, SkillType.SECONDARY));
+        world.content.apply(WorldGenerator.newSkill(world, SkillType.TERTIARY));
+        long open = world.content.craftingSkills().stream().filter(s -> s.type != SkillType.TERTIARY && ProductLineFactory.unused(s)).count();
+        assertEquals(4 - open, net.shchoo.scafe.scafe.server.Discovery.skillBackoffCount(world.content), "tertiaries always count");
+        assertTrue(open < 3, "the secondary and tertiary closed some ends");
+    }
+
+    @Test
     void twoUnusedSecondaries_theNextTertiaryTakesOneForSure_oftenBoth() {
         Random rng = new Random(9);
         int both = 0, tries = 500;

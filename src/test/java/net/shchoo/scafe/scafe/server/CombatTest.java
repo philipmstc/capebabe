@@ -17,6 +17,7 @@ import net.shchoo.scafe.scafe.model.DamageColor;
 import net.shchoo.scafe.scafe.model.Stat;
 import net.shchoo.scafe.scafe.client.GameLog;
 import net.shchoo.scafe.scafe.client.Player;
+import net.shchoo.scafe.scafe.generation.WorldGenerator;
 import net.shchoo.scafe.scafe.model.*;
 import net.shchoo.scafe.scafe.protocol.Event;
 import net.shchoo.scafe.scafe.protocol.Intent;
@@ -91,6 +92,22 @@ class CombatTest {
         alice.send(new Intent.Admin("4", List.of()));
         tick();
         return alice.others.values().stream().filter(Event.EntityInfo::isMonster).findFirst().orElseThrow();
+    }
+
+    /**
+     * A monster about your own combat level (Lv. 10 from the start: {@link Levels#COMBAT_HEAD_START}) next to Alice,
+     * so hits and misses go as they do level with it.
+     */
+    private Event.EntityInfo spawnEvenMatchNextToAlice() {
+        int even = 1 + Levels.COMBAT_HEAD_START;
+        java.util.function.Predicate<MonsterType> close = k -> Math.abs(k.level - even) <= 2;   // the third kind: Lv. 9-11
+        while (server.world.content.monsters.stream().noneMatch(close)) {
+            server.applyContent(WorldGenerator.newMonsterType(server.world, 0));
+        }
+        MonsterType kind = server.world.content.monsters.stream().filter(close).findFirst().orElseThrow();
+        Monster spawned = server.spawnMonster(kind, new Position(alice.x + 1, alice.y));
+        tick();
+        return alice.others.values().stream().filter(e -> e.id() == spawned.id).findFirst().orElseThrow();
     }
 
     /** Starts a fight unless one is already going (Attack toggles), then ticks until it's over. */
@@ -322,7 +339,7 @@ class CombatTest {
 
     @Test
     void attackingAgainOrPressingQStopsTheFight() {
-        spawnNextToAlice();
+        spawnEvenMatchNextToAlice();
         alice.send(new Intent.Attack());
         tick();
         alice.send(new Intent.Attack());
@@ -347,7 +364,7 @@ class CombatTest {
     void othersSeeTheMonsterAndItsHp() {
         Player bob = join("bob");
         tick(alice, bob);
-        Event.EntityInfo monster = spawnNextToAlice();
+        Event.EntityInfo monster = spawnEvenMatchNextToAlice();
         bob.receive();
         assertTrue(bob.others.containsKey(monster.id()));
         alice.send(new Intent.Attack());
@@ -363,11 +380,11 @@ class CombatTest {
     void combatLevelsRaiseMaxHp() {
         GameCharacter fighter = new GameCharacter(1, "f");
         Skill combat = new Skill(99, "combat", SkillType.COMBAT, 0, 'x');
-        assertEquals(Combat.maxHp(1), fighter.maxHp());
+        assertEquals(Combat.maxHp(10), fighter.maxHp(), "combat starts at 10");
         fighter.hp = 5;
         fighter.gainExperience(combat, Skill.XP_PER_LEVEL[1]);
-        assertEquals(2, fighter.combatLevel());
-        assertEquals(Combat.maxHp(2), fighter.maxHp());
+        assertEquals(11, fighter.combatLevel(), "1 -> 2's xp takes it 10 -> 11");
+        assertEquals(Combat.maxHp(11), fighter.maxHp());
         assertEquals(6, fighter.hp, "the extra max hp is added to current hp");
     }
 
@@ -484,7 +501,7 @@ class CombatTest {
         Product item = giveItems(1, 3);
         alice.equip(EquipSlot.WEAPON, item);
         tick();
-        Event.EntityInfo monster = spawnNextToAlice();
+        Event.EntityInfo monster = spawnEvenMatchNextToAlice();
         MonsterType type = alice.content.monster(monster.monsterTypeId());
         alice.send(new Intent.Attack());
         for (int i = 0; i < 20 && alice.inventory.get(item) == 3; i++) {
@@ -493,9 +510,9 @@ class CombatTest {
         assertEquals(2, alice.inventory.get(item), "one swing, one used");
         assertEquals(item, alice.weapon, "still equipped: there are more");
 
-        double strength = 3 * DamageColor.hueMultiplier(DamageColor.hue(alice.content, item), DamageColor.hueOf(type.colorIndex));
+        double strength = (3 + (1 + Levels.COMBAT_HEAD_START) / 4) * DamageColor.hueMultiplier(DamageColor.hue(alice.content, item), DamageColor.hueOf(type.colorIndex));
         int hit = Math.min(monster.hp(), (int) Math.ceil(strength - 1e-9));
-        assertEquals(monster.hp() - hit, alice.others.get(monster.id()).hp(), "tier 2 = 3 base, rounded up by the rigged dice");
+        assertEquals(monster.hp() - hit, alice.others.get(monster.id()).hp(), "tier 2 = 3 base + combat level 10 / 4, rounded up by the rigged dice");
     }
 
     @Test
@@ -504,7 +521,7 @@ class CombatTest {
         Product item = giveItems(1, 4);
         alice.equip(EquipSlot.ARMOR, item);
         tick();
-        Event.EntityInfo monster = spawnNextToAlice();
+        Event.EntityInfo monster = spawnEvenMatchNextToAlice();
         MonsterType type = alice.content.monster(monster.monsterTypeId());
         int hp = alice.hp;
         alice.send(new Intent.Attack());
@@ -533,15 +550,17 @@ class CombatTest {
 
     @Test
     void fistsAreBlack() {
-        Event.EntityInfo monster = spawnNextToAlice();
+        Event.EntityInfo monster = spawnEvenMatchNextToAlice();
         MonsterType type = alice.content.monster(monster.monsterTypeId());
         alice.send(new Intent.Attack());
         for (int i = 0; i < 20 && alice.others.get(monster.id()).hp() == monster.hp(); i++) {
             tick();
         }
-        double strength = DamageColor.multiplier(DamageColor.BLACK, type.colorIndex);
+        // as Combat.hitStrength works it out: fists are black
+        double strength = (1 + (1 + Levels.COMBAT_HEAD_START) / 4)
+                * DamageColor.hueMultiplier(DamageColor.hueOf(DamageColor.FISTS), DamageColor.hueOf(type.colorIndex));
         assertEquals(monster.hp() - (int) Math.ceil(strength - 1e-9), alice.others.get(monster.id()).hp(),
-                "x1/2 against colour rounds up to 1 here; x2 against the colourless");
+                "fists (1, plus combat level 10 / 4) times black against its colour");
     }
 
     @Test
@@ -558,8 +577,8 @@ class CombatTest {
 
     @Test
     void hitsArePlainNumbersATileOutOnEachFightersSideUnderTheXp() throws Exception {
-        random.roll = 0.5;
-        Event.EntityInfo monster = spawnNextToAlice();
+        random.roll = 0.3;   // both land: you and a monster about your level
+        Event.EntityInfo monster = spawnEvenMatchNextToAlice();
         Position me = alice.position();
         alice.send(new Intent.Attack());
         for (int i = 0; i < 20 && alice.popups.stream().filter(p -> p.background == TextColor.ANSI.RED).count() < 2; i++) {
